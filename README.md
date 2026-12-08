@@ -14,6 +14,8 @@ https://doh.example.com/dns-query        # 代理客户端
 https://doh.example.com/<ECH_PATH>       # 浏览器
 ```
 
+> **推荐架构**：doh-server 以 Zero Trust Gateway 为上游，ECH 由 doh-server 负责，h3 改写和国内分流交给 Gateway。完整配置步骤见 [docs/gateway.md](docs/gateway.md)；只读镜像见 [mirror/](mirror/)。
+
 ## 功能
 
 - 标准 RFC 8484 DoH：`GET ?dns=...` 与 `POST application/dns-message`。

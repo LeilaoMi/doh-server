@@ -3,13 +3,18 @@
 # Config comes from env (no personal domain in the repo):
 #   GW_DOH       required, e.g. https://<id>.cloudflare-gateway.com/dns-query
 #   MIRROR_URLS  optional, space-separated URLs that must return 200 (reverse-proxy mirrors)
+#   DOH_ECH_URL  optional (keep it a secret), the doh-server ECH endpoint https://<host>/<ECH_PATH>;
+#                when set, ECH domains are checked through doh-server (Gateway as its upstream)
+#   DOH_ECH_QS   optional query string for DOH_ECH_URL, default "isp=cu&no6=1"
 #   ECH_DOMAINS / H3_DOMAINS / CN_DOMAINS  optional overrides of the default lists
 set -uo pipefail
 : "${GW_DOH:?GW_DOH is required}"
 ECH_DOMAINS=${ECH_DOMAINS:-"x.com t.co grok.com discord.com pixiv.net nodeseek.com chatgpt.com openrouter.ai vimeo.com substack.com"}
-H3_DOMAINS=${H3_DOMAINS:-"www.youtube.com www.google.com mail.google.com www.reddit.com www.bbc.com mastodon.social www.twitch.tv huggingface.co"}
+H3_DOMAINS=${H3_DOMAINS:-"www.youtube.com www.google.com www.reddit.com www.bbc.com mastodon.social www.twitch.tv huggingface.co search.brave.com www.theguardian.com www.dw.com www.tumblr.com www.dropbox.com"}
 CN_DOMAINS=${CN_DOMAINS:-"www.baidu.com www.zhihu.com www.bilibili.com"}
 MIRROR_URLS=${MIRROR_URLS:-""}
+DOH_ECH_URL=${DOH_ECH_URL:-""}
+DOH_ECH_QS=${DOH_ECH_QS:-"isp=cu&no6=1"}
 UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36'
 fail=0; out=()
 q() { curl -s -m 10 -H 'accept: application/dns-json' "$GW_DOH?name=$1&type=$2"; }
@@ -20,6 +25,21 @@ has_alpn() { # $1 = HTTPS record data, $2 = protocol id; match only inside the a
 }
 rec() { out+=("| $1 | $2 | $3 |"); [ "$2" = ok ] || fail=1; }
 
+# ECH via doh-server: same-name HTTPS record with ech=, A = preferred IP, no 1034 on that IP
+r() { curl -s -m 10 "$DOH_ECH_URL/resolve?name=$1&type=$2&$DOH_ECH_QS"; }
+if [ -n "$DOH_ECH_URL" ]; then
+  for d in $ECH_DOMAINS; do
+    j=$(r "$d" HTTPS)
+    n=$(tr 'A-Z' 'a-z' <<<"${d%.}")
+    ech=$(jq -r --arg d "$n" '[.answers[]?|select(.type=="HTTPS" and ((.name|ascii_downcase|rtrimstr("."))==$d)).data.ech // empty][0] // ""' <<<"$j")
+    ip=$(r "$d" A | jq -r '[.answers[]?|select(.type=="A").data][0] // ""')
+    [ -z "$ech" ] && { rec "doh $d" FAIL "no same-name ech"; continue; }
+    [ -z "$ip" ] && { rec "doh $d" FAIL "no A record"; continue; }
+    code=$(curl -s -m 15 -A "$UA" -o /tmp/body -w '%{http_code}' --resolve "$d:443:$ip" "https://$d/")
+    if [[ "$code" == 000 || "$code" == 52? ]] || grep -qiE 'error code: 1034|Error 1034|Edge IP Restricted' /tmp/body; then
+      rec "doh $d" FAIL "via $ip -> $code / 1034"; else rec "doh $d" ok "ech, $ip -> $code"; fi
+  done
+fi
 for d in $ECH_DOMAINS; do
   https=$(q "$d" HTTPS | jq -r '[.Answer[]?|select(.type==65).data]|join(" ")')
   ip=$(first_a "$d")
