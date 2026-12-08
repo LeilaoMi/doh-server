@@ -92,7 +92,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 | `MAX_IPS` | `4` | 每个地址族最多返回几个 IP（1–8）；非法值回落 4 |
 | `POOL_LIMIT` | `200` | 每次向优选池请求的条数（1–1000，cf-best-ip 最多返回 200） |
 | `CLASSIFY_ECS` | `off` | 判断是否为 CF 站点时是否带 ECS。默认不带，按全球视角判断：不少站点会给国内网段返回非 CF 的 CDN，带 ECS 判断会让这些站点失去 ECH。透传的应答仍然带 ECS |
-| `H3_ALL` | `on` | 仅对 ECH 端点生效：非 CF 站点如果上游没有返回 HTTPS 记录，就合成一条 `1 . alpn=h3,h2`。Chromium 会让 QUIC 和 TCP 竞速，不支持 h3 的站点自动回落到 TCP。以下情况不合成：`isp=cm`（该运营商默认只用 h2）、NXDOMAIN 或 NODATA、被拦截解析为 0.0.0.0 的域名、上游已经返回 HTTPS 记录（比如 Gateway 的 h3 规则）。填 `off` 关闭 |
+| `H3_ALL` | `on` | 仅对 ECH 端点生效：非 CF 站点如果上游没有返回 HTTPS 记录，就合成一条 `1 . alpn=h3,h2`。Chromium 会让 QUIC 和 TCP 竞速，不支持 h3 的站点自动回落到 TCP。以下情况不合成：`isp=cm`（该运营商默认只用 h2）、NXDOMAIN 或 NODATA、被拦截解析为 0.0.0.0 的域名、上游已经返回带 alpn 或 ech 的 HTTPS 记录（比如 Gateway 的 h3 规则）。Gateway 的「覆盖 IP」规则在 HTTPS 查询上只回 ipv4hint、不带 alpn，这种记录会补上 alpn，同时保留原有的 hint。填 `off` 关闭 |
 | `H3_EXCLUDE` | `cn` | 不合成 h3 的域名后缀，用逗号或空格分隔 |
 | `ECS` | `off` | 开启后把客户端 IP 的 /24（IPv6 /56）写入 EDNS。默认上游 1.1.1.1 不使用 ECS，配合 `dns.google` 才有意义。国内用户建议设为 `DOH_UPSTREAM=dns.google` 加 `ECS=on`，否则国内站会被解析到海外节点 |
 | `CACHE` | `on` | 按 TTL 缓存上游应答 |
