@@ -20,6 +20,9 @@ const DEFAULT_POOL_LIMIT = 200;
 const DEFAULT_ALPN_BY_ISP = "ct:h3,h2;cu:h3,h2;cm:h2";
 const ISPS = new Set(["ct", "cu", "cm"]);
 const REWRITE_TTL = 300;
+// H3_ALL: on the ECH endpoint, non-Cloudflare names whose upstream has no HTTPS record get a
+// synthesized "1 . alpn=h3,h2". Chromium races QUIC against TCP, so a site without h3 falls back.
+const DEFAULT_H3_EXCLUDE = "cn";
 
 const TYPE = { A: 1, CNAME: 5, AAAA: 28, OPT: 41, HTTPS: 65 };
 const TYPE_NAMES = { 1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 15: "MX", 16: "TXT", 28: "AAAA", 41: "OPT", 64: "SVCB", 65: "HTTPS" };
@@ -634,6 +637,20 @@ async function echResolve(env, ctx, origin, reqMsg, opts, ecs) {
   return { answers: [{ name: q.name, type: TYPE.HTTPS, ttl: REWRITE_TTL, rdata }], info: { cf: true, ech: !!ech, alpn, v4, v6 } };
 }
 
+// Generic h3 hint for non-Cloudflare names (H3_ALL, default on). Returns rdata answers or null.
+async function h3Synth(env, ctx, origin, q, opts, passthrough) {
+  if (q.type !== TYPE.HTTPS || /^(0|off|false|no)$/i.test(String(env?.H3_ALL ?? "on"))) return null;
+  if (matchSuffix(q.name, [...list(env?.ECH_EXCLUDE), ...list(env?.H3_EXCLUDE ?? DEFAULT_H3_EXCLUDE)])) return null;
+  const alpn = (opts.alpn ?? list(alpnForIsp(env, opts.isp) || "h3,h2")).filter((a) => /^(h3|h2|http\/1\.1)$/.test(a));
+  if (!alpn.includes("h3")) return null;
+  const msg = parseMessage(passthrough);
+  if (msg.rcode !== 0 || msg.answers.some((r) => r.type === TYPE.HTTPS)) return null;
+  const a = parseMessage(await upstreamQuery(env, ctx, origin, q.name, TYPE.A, null));
+  if (!a.answers.some((r) => r.type === TYPE.A)) return null; // NXDOMAIN / NODATA / blocked names stay as-is
+  if (a.answers.some((r) => r.type === TYPE.A && rdataA(r.rdata) === "0.0.0.0")) return null;
+  return [{ name: q.name, type: TYPE.HTTPS, ttl: REWRITE_TTL, rdata: httpsRdata({ alpn, v4: [], v6: [], ech: null }) }];
+}
+
 // ---------- request pipeline ----------
 function requestOptions(url) {
   const p = url.searchParams;
@@ -665,6 +682,14 @@ async function resolveWire(env, ctx, url, request, query, ech) {
   const buf = ecs && q && reqMsg.qd === 1
     ? await upstreamQuery(env, ctx, url.origin, q.name, q.type, ecs, flags)
     : await upstreamForward(env, ctx, url.origin, query);
+  if (ech && q && reqMsg.qd === 1) {
+    try {
+      const answers = await h3Synth(env, ctx, url.origin, q, requestOptions(url), buf);
+      if (answers) return { wire: buildResponse(reqMsg, q, answers), rewritten: true, info: { cf: false, h3: true } };
+    } catch (e) {
+      console.error("h3 synth failed, passing through:", e?.message || e);
+    }
+  }
   return { wire: withId(buf, reqMsg.id), rewritten: false };
 }
 

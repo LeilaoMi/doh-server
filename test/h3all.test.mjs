@@ -1,0 +1,57 @@
+// H3_ALL: non-Cloudflare names without an upstream HTTPS record get "1 . alpn=h3,h2".
+// Run: node --test test/
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { handle, parseMessage, _resetMemo } from "../src/doh.js";
+
+/** Fake upstream: A queries answer `ip` (null = NODATA); HTTPS queries answer NODATA (or `rcode`). */
+function fake(query, ip, rcode = 0) {
+  const q = new Uint8Array(query);
+  const msg = parseMessage(q);
+  const head = Array.from(q.subarray(0, 12));
+  head[2] = 0x81; head[3] = 0x80 | rcode; head[10] = 0; head[11] = 0;
+  let end = 12;
+  while (q[end] !== 0) end += q[end] + 1;
+  end += 5;
+  const ans = msg.questions[0].type === 1 && ip && !rcode ? [[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...ip]] : [];
+  head[6] = 0; head[7] = ans.length;
+  return new Uint8Array([...head, ...q.subarray(12, end), ...ans.flat()]);
+}
+
+async function https(name, ip, { qs = "", env = {}, rcode = 0 } = {}) {
+  _resetMemo();
+  const real = globalThis.fetch;
+  globalThis.fetch = async (_u, init) => new Response(fake(init.body, ip, rcode), { headers: { "content-type": "application/dns-message" } });
+  try {
+    const res = await handle(new Request(`https://doh.example.com/p/resolve?name=${name}&type=HTTPS${qs}`), { ECH_PATH: "p", CACHE: "off", ...env }, {});
+    return (await res.json()).answers.filter((a) => a.type === "HTTPS").map((a) => a.data);
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+const NON_CF = [93, 184, 216, 34];
+beforeEach(() => _resetMemo());
+
+test("non-CF name without HTTPS record gets alpn h3,h2", async () => {
+  assert.deepEqual(await https("www.example.org", NON_CF), [{ priority: 1, alpn: ["h3", "h2"] }]);
+});
+test("isp=cm (h2 only) gets nothing", async () => {
+  assert.deepEqual(await https("www.example.org", NON_CF, { qs: "&isp=cm" }), []);
+});
+test(".cn and H3_EXCLUDE are skipped", async () => {
+  assert.deepEqual(await https("www.example.cn", NON_CF), []);
+  assert.deepEqual(await https("www.example.org", NON_CF, { env: { H3_EXCLUDE: "example.org" } }), []);
+  assert.deepEqual(await https("www.example.org", NON_CF, { env: { ECH_EXCLUDE: "example.org" } }), []);
+});
+test("H3_ALL=off disables it", async () => {
+  assert.deepEqual(await https("www.example.org", NON_CF, { env: { H3_ALL: "off" } }), []);
+});
+test("NXDOMAIN, NODATA and 0.0.0.0 blocks stay as-is", async () => {
+  assert.deepEqual(await https("nx.example.org", NON_CF, { rcode: 3 }), []);
+  assert.deepEqual(await https("v6only.example.org", null), []);
+  assert.deepEqual(await https("ads.example.org", [0, 0, 0, 0]), []);
+});
+test("plain /dns-query path (mode=plain) is untouched", async () => {
+  assert.deepEqual(await https("www.example.org", NON_CF, { qs: "&mode=plain" }), []);
+});
