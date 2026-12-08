@@ -244,7 +244,7 @@ ECH_PATH=<你的路径> node scripts/test-doh.js https://cdn.example.com/dns-que
 
 ```bash
 scripts/probe-cn-reach.sh 57.144.26.1        # 国内联通、电信探针 TCP 443，判断 IP 是否被封
-python3 scripts/probe-h3.py list.txt         # 在 GitHub runner 上测 h3（QUIC 握手 + 证书 + GET /）
+python3 scripts/probe-h3.py < list.txt         # 在 GitHub runner 上测 h3（QUIC 握手 + 证书 + GET /）
 ```
 
 手动查看改写结果：

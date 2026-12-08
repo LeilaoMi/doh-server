@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # h3 check: QUIC handshake (certificate verified) + GET / over HTTP/3, optionally to a given IP.
 # Run on a GitHub runner (sandboxes behind an HTTP proxy cannot send UDP). Needs: pip install aioquic
-# Input file: one "host [ip]" per line. Output: "H3 <status|ERR ...> host [ip]".
-# Usage: python3 scripts/probe-h3.py list.txt
+# Input (stdin): one "host [ip]" per line. Output: "H3 <status|ERR ...> host [ip]".
+# Usage: python3 scripts/probe-h3.py < list.txt
 import asyncio
 import sys
 from aioquic.asyncio import connect
@@ -28,7 +28,7 @@ async def one(host,ip=None):
             return await asyncio.wait_for(p.f,6)
     except Exception as e: return "ERR "+type(e).__name__
 async def main():
-    items=[l.split() for l in open(sys.argv[1]) if l.strip()]
+    items=[l.split() for l in sys.stdin if l.strip()]
     sem=asyncio.Semaphore(12)
     async def run(it):
         async with sem:
