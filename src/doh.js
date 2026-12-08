@@ -644,11 +644,20 @@ async function h3Synth(env, ctx, origin, q, opts, passthrough) {
   const alpn = (opts.alpn ?? list(alpnForIsp(env, opts.isp) || "h3,h2")).filter((a) => /^(h3|h2|http\/1\.1)$/.test(a));
   if (!alpn.includes("h3")) return null;
   const msg = parseMessage(passthrough);
-  if (msg.rcode !== 0 || msg.answers.some((r) => r.type === TYPE.HTTPS)) return null;
+  if (msg.rcode !== 0) return null;
+  // Gateway "override IPs" rules answer HTTPS queries with bare ipv4hint records (no alpn), which
+  // switch h3 off. Rebuild those with alpn and keep the hints; any real HTTPS record passes through.
+  const v4 = [];
+  for (const r of msg.answers.filter((x) => x.type === TYPE.HTTPS)) {
+    const { priority, params } = parseSvcParams(r.rdata);
+    const keys = Object.keys(params).map(Number);
+    if (priority === 0 || r.rdata[2] !== 0 || keys.some((k) => k !== 4)) return null;
+    for (let o = 0; o + 4 <= (params[4]?.length || 0); o += 4) v4.push(Array.from(params[4].subarray(o, o + 4)).join("."));
+  }
   const a = parseMessage(await upstreamQuery(env, ctx, origin, q.name, TYPE.A, null));
   if (!a.answers.some((r) => r.type === TYPE.A)) return null; // NXDOMAIN / NODATA / blocked names stay as-is
   if (a.answers.some((r) => r.type === TYPE.A && rdataA(r.rdata) === "0.0.0.0")) return null;
-  return [{ name: q.name, type: TYPE.HTTPS, ttl: REWRITE_TTL, rdata: httpsRdata({ alpn, v4: [], v6: [], ech: null }) }];
+  return [{ name: q.name, type: TYPE.HTTPS, ttl: REWRITE_TTL, rdata: httpsRdata({ alpn, v4: [...new Set(v4)], v6: [], ech: null }) }];
 }
 
 // ---------- request pipeline ----------

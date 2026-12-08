@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { handle, parseMessage, _resetMemo } from "../src/doh.js";
 
 /** Fake upstream: A queries answer `ip` (null = NODATA); HTTPS queries answer NODATA (or `rcode`). */
-function fake(query, ip, rcode = 0) {
+function fake(query, ip, rcode = 0, httpsRdata = null) {
   const q = new Uint8Array(query);
   const msg = parseMessage(q);
   const head = Array.from(q.subarray(0, 12));
@@ -13,15 +13,17 @@ function fake(query, ip, rcode = 0) {
   let end = 12;
   while (q[end] !== 0) end += q[end] + 1;
   end += 5;
-  const ans = msg.questions[0].type === 1 && ip && !rcode ? [[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...ip]] : [];
+  const qt = msg.questions[0].type;
+  const ans = qt === 1 && ip && !rcode ? [[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...ip]]
+    : qt === 65 && httpsRdata ? httpsRdata.map((r) => [0xc0, 0x0c, 0, 65, 0, 1, 0, 0, 0, 60, 0, r.length, ...r]) : [];
   head[6] = 0; head[7] = ans.length;
   return new Uint8Array([...head, ...q.subarray(12, end), ...ans.flat()]);
 }
 
-async function https(name, ip, { qs = "", env = {}, rcode = 0 } = {}) {
+async function https(name, ip, { qs = "", env = {}, rcode = 0, rr = null } = {}) {
   _resetMemo();
   const real = globalThis.fetch;
-  globalThis.fetch = async (_u, init) => new Response(fake(init.body, ip, rcode), { headers: { "content-type": "application/dns-message" } });
+  globalThis.fetch = async (_u, init) => new Response(fake(init.body, ip, rcode, rr), { headers: { "content-type": "application/dns-message" } });
   try {
     const res = await handle(new Request(`https://doh.example.com/p/resolve?name=${name}&type=HTTPS${qs}`), { ECH_PATH: "p", CACHE: "off", ...env }, {});
     return (await res.json()).answers.filter((a) => a.type === "HTTPS").map((a) => a.data);
@@ -54,4 +56,14 @@ test("NXDOMAIN, NODATA and 0.0.0.0 blocks stay as-is", async () => {
 });
 test("plain /dns-query path (mode=plain) is untouched", async () => {
   assert.deepEqual(await https("www.example.org", NON_CF, { qs: "&mode=plain" }), []);
+});
+
+const hint = (ip) => [0, 1, 0, 0, 4, 0, 4, ...ip]; // "1 . ipv4hint=ip" (Gateway override IPs)
+test("Gateway bare ipv4hint records get alpn and keep their hints", async () => {
+  assert.deepEqual(await https("www.example.org", NON_CF, { rr: [hint([57, 144, 26, 1]), hint([57, 144, 26, 34])] }),
+    [{ priority: 1, alpn: ["h3", "h2"], ipv4hint: ["57.144.26.1", "57.144.26.34"] }]);
+});
+test("a real HTTPS record with alpn passes through untouched", async () => {
+  const alpn = [0, 1, 0, 0, 1, 0, 6, 2, 104, 50, 2, 104, 51]; // 1 . alpn=h2,h3
+  assert.deepEqual(await https("www.example.org", NON_CF, { rr: [alpn] }), [{ priority: 1, alpn: ["h2", "h3"] }]);
 });
