@@ -647,17 +647,21 @@ async function h3Synth(env, ctx, origin, q, opts, passthrough) {
   if (msg.rcode !== 0) return null;
   // Gateway "override IPs" rules answer HTTPS queries with bare ipv4hint records (no alpn), which
   // switch h3 off. Rebuild those with alpn and keep the hints; any real HTTPS record passes through.
+  // Only records carrying ipv4hint alone are rewritten; a bare "1 ." (no SvcParams) is valid and passes through.
   const v4 = [];
-  for (const r of msg.answers.filter((x) => x.type === TYPE.HTTPS)) {
+  const hinted = msg.answers.filter((x) => x.type === TYPE.HTTPS);
+  for (const r of hinted) {
     const { priority, params } = parseSvcParams(r.rdata);
     const keys = Object.keys(params).map(Number);
-    if (priority === 0 || r.rdata[2] !== 0 || keys.some((k) => k !== 4)) return null;
+    if (priority === 0 || r.rdata[2] !== 0 || !keys.includes(4) || keys.some((k) => k !== 4)) return null;
     for (let o = 0; o + 4 <= (params[4]?.length || 0); o += 4) v4.push(Array.from(params[4].subarray(o, o + 4)).join("."));
   }
   const a = parseMessage(await upstreamQuery(env, ctx, origin, q.name, TYPE.A, null));
   if (!a.answers.some((r) => r.type === TYPE.A)) return null; // NXDOMAIN / NODATA / blocked names stay as-is
   if (a.answers.some((r) => r.type === TYPE.A && rdataA(r.rdata) === "0.0.0.0")) return null;
-  return [{ name: q.name, type: TYPE.HTTPS, ttl: REWRITE_TTL, rdata: httpsRdata({ alpn, v4: [...new Set(v4)], v6: [], ech: null }) }];
+  // Keep the upstream hints' expiry: never cache them longer than they were published for (TTL 0 stays 0).
+  const ttl = Math.min(REWRITE_TTL, ...hinted.map((r) => r.ttl));
+  return [{ name: q.name, type: TYPE.HTTPS, ttl, rdata: httpsRdata({ alpn, v4: [...new Set(v4)], v6: [], ech: null }) }];
 }
 
 // ---------- request pipeline ----------
