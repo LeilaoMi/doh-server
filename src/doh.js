@@ -272,12 +272,34 @@ const memo = new Map(); // small per-isolate cache for ECH config / IP pool
 /** Test hook: clear the per-isolate cache (ECH config, IP pool). */
 export function _resetMemo() { memo.clear(); }
 
-function cacheTtl(msg) {
-  if (msg.rcode === 3) return 60;
-  if (msg.rcode !== 0) return 0;
-  const ttls = msg.answers.filter((r) => r.type !== TYPE.OPT).map((r) => r.ttl);
-  if (!ttls.length) return 30;
-  return Math.max(10, Math.min(300, Math.min(...ttls)));
+/**
+ * How long (seconds) a response may sit in the edge cache: never longer than its own records allow.
+ * A record with TTL 0 means "do not cache" and is honoured. Negative answers (NXDOMAIN, NODATA) use
+ * the SOA TTL from the authority section, capped at 60s; 30s when there is no SOA.
+ */
+export function cacheTtl(msg) {
+  if (msg.rcode !== 0 && msg.rcode !== 3) return 0;
+  const recs = msg.answers.filter((r) => r.type !== TYPE.OPT);
+  if (recs.some((r) => r.ttl === 0)) return 0; // TTL 0 in the answer section means "do not cache", NXDOMAIN included
+  if (msg.rcode === 3 || !recs.length) {
+    const soa = msg.authority.filter((r) => r.type === 6).map((r) => r.ttl);
+    return soa.length ? Math.min(60, ...soa) : 30;
+  }
+  return Math.min(300, ...recs.map((r) => r.ttl));
+}
+
+/** Copy of `buf` with every record TTL (except OPT) lowered by `elapsed` seconds, floored at 0. */
+export function ageTtls(buf, elapsed) {
+  const out = new Uint8Array(buf);
+  if (elapsed <= 0) return out;
+  const msg = parseMessage(out);
+  const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  for (const r of [...msg.answers, ...msg.authority, ...msg.additional]) {
+    if (r.type === TYPE.OPT) continue;
+    const at = r.rdataOffset - 6; // TTL (4 bytes) + RDLENGTH (2 bytes) precede RDATA
+    dv.setUint32(at, Math.max(0, r.ttl - elapsed));
+  }
+  return out;
 }
 
 /**
@@ -347,7 +369,12 @@ async function upstreamRaw(env, ctx, origin, q, keyPart) {
   const cache = cacheOn && typeof caches !== "undefined" ? caches.default : null;
   if (cache) {
     const hit = await cache.match(key).catch(() => null);
-    if (hit) return new Uint8Array(await hit.arrayBuffer());
+    if (hit) {
+      const body = new Uint8Array(await hit.arrayBuffer());
+      const stored = Number(hit.headers.get("x-stored-at"));
+      const elapsed = Number.isFinite(stored) && stored > 0 ? Math.floor((Date.now() - stored) / 1000) : 0;
+      try { return ageTtls(body, elapsed); } catch { return body; }
+    }
   }
   const primary = getUpstream(env); // config error: fail fast, never masked by the fallback
   let buf;
@@ -363,7 +390,7 @@ async function upstreamRaw(env, ctx, origin, q, keyPart) {
     let ttl = 0;
     try { ttl = cacheTtl(parseMessage(buf)); } catch { ttl = 0; }
     if (ttl > 0) {
-      const put = cache.put(key, new Response(buf, { headers: { "content-type": "application/dns-message", "cache-control": `max-age=${ttl}` } })).catch(() => {});
+      const put = cache.put(key, new Response(buf, { headers: { "content-type": "application/dns-message", "cache-control": `max-age=${ttl}`, "x-stored-at": String(Date.now()) } })).catch(() => {});
       ctx?.waitUntil ? ctx.waitUntil(put) : await put;
     }
   }

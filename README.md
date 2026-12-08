@@ -1,6 +1,14 @@
-# Cloudflare DoH Proxy
+# doh-server
 
-一个跑在 Cloudflare Workers 上的 DNS over HTTPS（DoH）代理，提供两个端点：
+一个跑在 Cloudflare Workers 上的 DNS over HTTPS（DoH）服务，目标是让浏览器在不开代理的情况下直连尽可能多的海外站点。它分三层：
+
+1. **CF 站点 → ECH**：自动识别托管在 Cloudflare 上的站点，合成同名 HTTPS 记录（实时 ECHConfig + alpn + 优选 IP），把真实域名加密进 ClientHello。
+2. **其他海外站 → h3**：上游没有 HTTPS 记录时合成 `alpn=h3,h2`（`H3_ALL`），让浏览器优先走 QUIC。
+3. **默认 IP 在国内不通的站 → Gateway 换 IP**：上游接 Zero Trust Gateway，用 Override 规则把 Google、Meta 这类站点指向国内能连上的节点，同时把国内域名分流给国内 DNS。见 [docs/gateway.md](docs/gateway.md)。
+
+三层都到不了的站点（不在 CF、不支持 h3），可以用 [mirror/](mirror/) 里的只读反代。
+
+提供两个端点：
 
 | 端点 | 用途 | 行为 |
 |---|---|---|
@@ -10,11 +18,11 @@
 部署后的端点形如（ECH 端点路径为私有 secret）：
 
 ```text
-https://doh.example.com/dns-query        # 代理客户端
-https://doh.example.com/<ECH_PATH>       # 浏览器
+https://cdn.example.com/dns-query        # 代理客户端（开 STEALTH 后关闭）
+https://cdn.example.com/<ECH_PATH>       # 浏览器
 ```
 
-> **推荐架构**：doh-server 以 Zero Trust Gateway 为上游，ECH 由 doh-server 负责，h3 改写和国内分流交给 Gateway。完整配置步骤见 [docs/gateway.md](docs/gateway.md)；只读镜像见 [mirror/](mirror/)。
+> 主机名不要带 `doh`、`dns` 字样，国内会按 SNI 阻断；对外只暴露 `<ECH_PATH>` 时请开 `STEALTH=1`，见文末「隐身模式」。
 
 ## 功能
 
@@ -24,9 +32,12 @@ https://doh.example.com/<ECH_PATH>       # 浏览器
 - `/dns-query` 原样转发客户端报文（保留 EDNS、DO、CD 等），仅在开启 ECS 时重建查询。
 - 可选按 IP 限速（Workers Rate Limiting 绑定 `RL`，默认 600 次/分钟），超出返回 429。
 - **ECH 改写模式**（见下文）：注入 Cloudflare ECHConfig + alpn，A/AAAA 换成优选 IP，CNAME 展平。
+- **H3_ALL**：非 CF 站点合成 h3 提示；Gateway「覆盖 IP」规则返回的不带 alpn 的 HTTPS 记录会补上 alpn。
+- 主备上游（`DOH_FALLBACK`）、上游超时、ECHConfig 获取失败 60 秒负缓存。
+- 隐身模式（`STEALTH=1`）：只留私有路径，其余返回 404。
 - 优选 IP 三档可选：不配（用 CF 原 IP）/ 固定列表（可分运营商）/ 自建优选池（如 [cf-best-ip](https://github.com/LeilaoMi/cf-best-ip)），见「优选 IP」。
 - 可选 ECS（EDNS Client Subnet），默认关闭。
-- 按 DNS TTL 缓存（Cache API，10–300 秒），可关闭。
+- 按 DNS TTL 缓存（Cache API，最长 300 秒）：应答区（answer）有 TTL 为 0 的记录时不缓存（NXDOMAIN 也一样），命中缓存时按已缓存的时长扣减 TTL，NXDOMAIN 按 SOA 的 TTL（最长 60 秒）。可关闭。
 - CORS / OPTIONS 支持；Workers 与 Pages Functions 共用 `src/doh.js` 一份代码。
 
 ## 快速开始（fork 后）
@@ -65,7 +76,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 
 ### 局限
 
-- 只对 **托管在 Cloudflare 上** 的网站有效；Google、YouTube 等原样返回，仍需代理。
+- ECH 只对 **托管在 Cloudflare 上** 的网站有效。其他站点只能靠 h3（`H3_ALL`），而 h3 的前提是站点支持 QUIC、IP 在国内可达、域名不在 QUIC 的 SNI 封锁名单里。Google、Meta 的默认 IP 在国内不通，需要 Gateway 换 IP（见 docs/gateway.md）。
 - 直连时目标网站能看到你的真实 IP，也绕不过地区限制。
 - 外层 SNI 固定是 `cloudflare-ech.com`，特征明显，存在被针对的可能。
 - 国内对境外 UDP 443 常有限速，`h3` 不通时浏览器会回退 `h2`；默认对移动（`?isp=cm`）只给 `h2`，其他情况体验差可在地址后加 `&alpn=h2`。注意带 `?isp=` 时运营商规则优先于 `ECH_ALPN`：只改 `ECH_ALPN` 不够，需同时设 `ECH_ALPN_BY_ISP=off` 或改对应运营商的规则。
@@ -95,7 +106,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 | `H3_ALL` | `on` | 仅对 ECH 端点生效：非 CF 站点如果上游没有返回 HTTPS 记录，就合成一条 `1 . alpn=h3,h2`。Chromium 会让 QUIC 和 TCP 竞速，不支持 h3 的站点自动回落到 TCP。以下情况不合成：`isp=cm`（该运营商默认只用 h2）、NXDOMAIN 或 NODATA、被拦截解析为 0.0.0.0 的域名、上游已经返回带 alpn 或 ech 的 HTTPS 记录（比如 Gateway 的 h3 规则）。Gateway 的「覆盖 IP」规则在 HTTPS 查询上只回 ipv4hint、不带 alpn，这种记录会补上 alpn，同时保留原有的 hint。填 `off` 关闭 |
 | `H3_EXCLUDE` | `cn` | 不合成 h3 的域名后缀，用逗号或空格分隔 |
 | `ECS` | `off` | 开启后把客户端 IP 的 /24（IPv6 /56）写入 EDNS。默认上游 1.1.1.1 不使用 ECS，配合 `dns.google` 才有意义。国内用户建议设为 `DOH_UPSTREAM=dns.google` 加 `ECS=on`，否则国内站会被解析到海外节点 |
-| `CACHE` | `on` | 按 TTL 缓存上游应答 |
+| `CACHE` | `on` | 按 TTL 缓存上游应答（最长 300 秒；应答区有 TTL 0 的记录则不缓存；命中时 TTL 按已缓存时长扣减；NXDOMAIN/NODATA 用 SOA TTL，最长 60 秒，无 SOA 时 30 秒） |
 
 ## 优选 IP
 
@@ -136,24 +147,24 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 ### 请求级参数（写在 DoH 地址后面）
 
 ```text
-https://doh.example.com/<ECH_PATH>?isp=cm          # 按运营商挑优选 IP：ct 电信 / cu 联通 / cm 移动
-https://doh.example.com/<ECH_PATH>?ip4=1.2.3.4,5.6.7.8&ip6=2606:4700::1
-https://doh.example.com/<ECH_PATH>?alpn=h2         # 只给 h2
-https://doh.example.com/<ECH_PATH>?no6=1           # 不返回 IPv6
+https://cdn.example.com/<ECH_PATH>?isp=cm          # 按运营商挑优选 IP：ct 电信 / cu 联通 / cm 移动
+https://cdn.example.com/<ECH_PATH>?ip4=1.2.3.4,5.6.7.8&ip6=2606:4700::1
+https://cdn.example.com/<ECH_PATH>?alpn=h2         # 只给 h2
+https://cdn.example.com/<ECH_PATH>?no6=1           # CF 站点不返回 IPv6（推荐，v6 没有优选池）
 ```
 
 ## 客户端设置
 
 ### 电脑 / 手机浏览器（ECH 直连）
 
-- Chrome / Edge：设置 → 隐私和安全 → 安全 → 使用安全 DNS → 自定义，填 `https://doh.example.com/<ECH_PATH>`（可带 `?isp=`）。
+- Chrome / Edge：设置 → 隐私和安全 → 安全 → 使用安全 DNS → 自定义，填 `https://cdn.example.com/<ECH_PATH>`（可带 `?isp=`）。
 - Firefox：设置 → 隐私与安全 → DNS over HTTPS → 最大保护，自定义填同一地址。
 - 验证：打开 `https://crypto.cloudflare.com/cdn-cgi/trace`，看到 `sni=encrypted` 即生效。
 
 ### v2rayNG / Karing（代理客户端）
 
 - 只用 `/dns-query`，不要用 ECH 端点：ECH 会让客户端看不到真实域名，按域名分流可能失效。
-- 远程 DNS / 代理流量 DNS 填 `https://doh.example.com/dns-query`。
+- 远程 DNS / 代理流量 DNS 填 `https://cdn.example.com/dns-query`。
 - 代理服务器 DNS / 启动 DNS 用 system、223.5.5.5、119.29.29.29 等，不要用自建 DoH。
 
 ### 安卓「私人 DNS」（DoT）
@@ -200,7 +211,16 @@ Pages 没有 `RL` 限速绑定，`/dns-query` 不受限速保护；需要限速�
 
 ## 测试
 
-本地单元测试（Node 22+，无依赖，不联网）：优选池的 ECH 过滤、运营商分层顺序（其他运营商最后补位）、全部不可用时回退上游 IP、旧接口兼容、手动 IP 不过滤。
+本地单元测试（Node 22+，无依赖，不联网）：
+
+| 文件 | 覆盖 |
+|---|---|
+| `test/pool.test.mjs` | 优选池的 ECH 过滤、运营商分层顺序、全部不可用时回退上游 IP、旧接口兼容、手动 IP 不过滤 |
+| `test/upstream.test.mjs` | 上游超时、非法上游配置、备用上游、ECHConfig 负缓存 |
+| `test/spectrum.test.mjs` | `ECH_SKIP_CNAME`（Spectrum 不改写） |
+| `test/stealth.test.mjs` | 隐身模式的路由 |
+| `test/h3all.test.mjs` | `H3_ALL` 合成规则、各种排除、Gateway 覆盖 IP 记录补 alpn |
+| `test/cache.test.mjs` | 缓存 TTL：TTL 0 不缓存、无人为下限、SOA 负缓存、命中时扣减 TTL |
 
 ```bash
 node --test test/*.test.mjs
@@ -209,23 +229,30 @@ node --test test/*.test.mjs
 线上端到端测试：
 
 ```bash
-node scripts/test-doh.js https://doh.example.com/dns-query example.com [CF站点，默认 crypto.cloudflare.com]
+node scripts/test-doh.js https://cdn.example.com/dns-query example.com [CF站点，默认 crypto.cloudflare.com]
 ```
 
 覆盖：空访问、`/health`、OPTIONS、RFC8484 GET / POST、ECH 改写、415、404。ECH 改写测试需要与线上一致的路径，未设置时显示为跳过：
 
 ```bash
-ECH_PATH=<你的路径> node scripts/test-doh.js https://doh.example.com/dns-query example.com
+ECH_PATH=<你的路径> node scripts/test-doh.js https://cdn.example.com/dns-query example.com
 ```
 
 `RL` 绑定调用异常时会放行请求（优先保证可用性）。
 
+站点能不能直连的排查脚本（结论写进 docs/gateway.md 的站点表）：
+
+```bash
+scripts/probe-cn-reach.sh 57.144.26.1        # 国内联通、电信探针 TCP 443，判断 IP 是否被封
+python3 scripts/probe-h3.py < list.txt         # 在 GitHub runner 上测 h3（QUIC 握手 + 证书 + GET /）
+```
+
 手动查看改写结果：
 
 ```bash
-curl "https://doh.example.com/<ECH_PATH>/resolve?name=discord.com&type=HTTPS"
-curl "https://doh.example.com/<ECH_PATH>/resolve?name=discord.com&type=A&isp=ct"
-curl "https://doh.example.com/<ECH_PATH>/resolve?name=www.google.com&type=A&mode=plain"
+curl "https://cdn.example.com/<ECH_PATH>/resolve?name=discord.com&type=HTTPS"
+curl "https://cdn.example.com/<ECH_PATH>/resolve?name=discord.com&type=A&isp=ct"
+curl "https://cdn.example.com/<ECH_PATH>/resolve?name=www.google.com&type=A&mode=plain"
 ```
 
 ## 同类项目参考
