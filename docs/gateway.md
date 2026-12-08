@@ -1,29 +1,47 @@
 # 联合 Zero Trust Gateway 使用（推荐架构）
 
-doh-server 单独使用时就能做 CF 站点的 ECH 改写。默认上游 cloudflare-dns.com 不支持 ECS，国内站不会分流回国内节点；换成支持 ECS 的上游（如 README 里 `DOH_UPSTREAM=dns.google` 加 `ECS=on`）可以解决这一点。但无论用哪个上游，都没法给非 CF 站点（Google、Reddit 这类）注入 h3，也没法按域名指定解析器。
+doh-server 单独使用时就能做 CF 站点的 ECH 改写。默认上游 cloudflare-dns.com 不支持 ECS，国内站不会分流回国内节点；换成支持 ECS 的上游（如 README 里 `DOH_UPSTREAM=dns.google` 加 `ECS=on`）可以解决这一点。非 CF 站点的 h3 提示由 doh-server 自己合成（`H3_ALL`），但它没法改 IP：默认 IP 在国内被封的站点（Google、Meta）需要换到能连上的节点，这一步，以及按域名指定解析器（国内分流），需要 Gateway。
 Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串起来用：
 
 ```
 浏览器 ──DoH──> doh-server (<host>/<ECH_PATH>?isp=..&no6=1)
                   │  CF 站点：同名 HTTPS 记录 + 实时 ECHConfig + 优选 IP（自动，不用列清单）
                   └─上游──> Gateway DoH (<id>.cloudflare-gateway.com/dns-query)
-                              │  非 CF 站点：Override 规则 → 自有子域上的 A + HTTPS(alpn=h3)
+                              │  默认 IP 被封的站点：Override 规则 → 能连上的 IP
                               │  国内域名：Resolver 规则 → DNSPod 119.29.29.29（带 ECS）
                               └─ 其他：Cloudflare 递归
 ```
 
-为什么不只用 Gateway：Gateway 的 Override 只能把一个名字 CNAME 到另一个主机名，HTTPS 记录和 A 记录分别指向不同子域时，名字对不上，Chromium 不会启用 ECH，明文 SNI 会被重置。doh-server 负责合成同名记录，所以 ECH 交给它，Gateway 只管 h3 和分流。
+为什么不只用 Gateway：Gateway 的 Override 只能把名字 CNAME 到另一个主机名，或者直接给 IP；它不能合成 HTTPS 记录。HTTPS 记录和 A 记录分别 CNAME 到不同子域时，名字对不上，Chromium 不会启用 ECH，明文 SNI 会被重置。所以 ECH 和 h3 提示交给 doh-server，Gateway 只管换 IP 和分流。
+
+## 先判断站点属于哪一类
+
+| 类别 | 判断方法 | 处理 |
+|---|---|---|
+| 在 CF 上 | A 落在 CF 网段 | doh-server 自动 ECH，不用规则 |
+| 不在 CF、支持 h3、默认 IP 国内可达 | `scripts/probe-h3.py` 能拿到状态码，`scripts/probe-cn-reach.sh` 丢包率不是 100% | doh-server 自动 h3，不用规则 |
+| 支持 h3，但默认 IP 国内被封 | probe-cn-reach 显示 100% 丢包，同一 CDN 的其他 IP 可达 | Gateway Override 换 IP（本文「一」） |
+| 不支持 h3，且 SNI 被封 | probe-h3 报 ConnectionError 或超时 | DNS 解决不了：用镜像（`mirror/`）或者走代理 |
+| IP 本身被封，且没有别的节点 | 同一 AS 的所有 IP 都 100% 丢包 | 只能走代理 |
+
+2026-12 的实测（国内联通、电信探针 + runner 上的 h3）：
+
+- 自动 h3 就够：Fastly 上的 BBC、CNN、Guardian、Twitch、Reddit、Mastodon、Mozilla、PyPI、Spotify、Twitter 视频；CloudFront 上的 Amazon、IMDb、Figma、TradingView、LINE、Dailymotion、Brave Search；Akamai 上的 Bing、DW、Pinterest、eBay；以及 Tumblr、Dropbox、Slack、Kaggle、pkg.go.dev。
+- 需要换 IP：Google（默认 IP 全部被封）、Meta（157.240.x 被封，57.144.26.x 可达）。
+- 不支持 h3：Wikipedia、NYT、Bloomberg、WSJ、Reuters、VOA、RFA、RFI、Washington Post、Steam、TikTok、SoundCloud、Flickr、DeviantArt、imgur、Proton、Archive、Yahoo、Netflix、Notion。
+- IP 被封：Telegram、Pornhub。
+
+以上只说明 TCP 可达、h3 可用；墙对 QUIC 也有按 SNI 的封锁名单（比 TCP 的短），最终以国内浏览器实测为准。
 
 ## 一、Gateway 侧
 
 1. Zero Trust 控制台 → Gateway → DNS locations，新建一个 location，记下 DoH 地址 `https://<id>.cloudflare-gateway.com/dns-query`。
    - 打开 EDNS Client Subnet。
    - 不要绑定源 IP 限制 DoH（doh-server 从 Workers 出口访问，源 IP 不固定）。
-2. 在自己的 zone 里为每组站点建一个 **DNS-only（灰云）** 子域，写 A 记录和一条手写的 HTTPS 记录：
-   - A：目标 CDN 的节点 IP（用带国内 ECS 的查询取离国内近的节点，见下文「取 IP」）。
-   - HTTPS：`1 . alpn="h3"`。
-   - Fastly 的 IP 按客户区分，所以每个使用 Fastly 的站点都要单独建一个子域，不能共用。
-3. Gateway → Firewall policies → DNS，按站点建 Override 规则（选择器 Domain，动作 Override，目标填上一步的子域）：
+2. 换 IP 有两种写法，任选一种：
+   - **直接给 IP**（简单）：Override 规则填 IP 列表。Gateway 对这类规则的 HTTPS 查询只回 `ipv4hint`、不带 alpn，doh-server 会补上 `alpn=h3,h2`；不经 doh-server、直接用 Gateway 的设备会失去 h3。
+   - **CNAME 到自有子域**：在自己的 zone 里建 **DNS-only（灰云）** 子域，写 A 记录和一条手写的 HTTPS 记录 `1 . alpn="h3"`，Override 规则填这个子域。直接用 Gateway 的设备也能拿到 h3。Fastly 的 IP 按客户区分，每个 Fastly 站点要单独建子域。
+3. Gateway → Firewall policies → DNS，按站点建 Override 规则（选择器 Domain，动作 Override）。当前在用的规则：
 
    | 子域 | 站点（Domain 列表） | CDN |
    |---|---|---|
@@ -40,9 +58,13 @@ Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串
    | a1 | dw.com | Akamai |
    | t2 / t1 | media.tumblr.com / tumblr.com（t1 排除 media.tumblr.com，优先级在 t2 之后） | Automattic |
    | d1 | dropbox.com | Dropbox |
+   | 直接给 IP：57.144.26.1、57.144.26.34 | facebook.com fb.com fbcdn.net facebook.net fbsbx.com messenger.com instagram.com cdninstagram.com threads.net threads.com whatsapp.com whatsapp.net wa.me | Meta |
+
+   必须保留的只有 g1（Google）和 Meta 两条：它们的默认 IP 在国内被封。其余各条写于 `H3_ALL` 之前，作用是给 h3 提示和选更近的节点；现在默认 IP 国内可达、h3 也由 doh-server 自动补，所以对经 doh-server 的设备可有可无，对直接用 Gateway 的设备仍然有用。
+   Meta 的 57.144.26.x 节点对 scontent-<PoP>.xx.fbcdn.net 这类按机房命名的域名同样能握手，所以一条规则就能覆盖整个 CDN。
 
    不要放进 Google 组的：go.dev、kaggle.com、firebaseapp.com、web.app（在 GFE IP 上证书校验失败）。
-   不支持 h3 的（加了反而更差）：imgur、nytimes、CloudFront 上的 nicovideo/soundcloud/flickr/deviantart/reuters/wsj、Akamai 上的 voa/rfa/steam。
+   不要给不支持 h3 的站点加规则，加了没有用（清单见上文「先判断站点属于哪一类」）。
 4. 国内分流：Gateway → Resolver policies，选择器 Domain 或「Content categories」匹配国内域名，上游填 `119.29.29.29`。DNSPod 会遵从 ECS；阿里 DNS 实测会把淘宝解析到海外。
 5. 广告分类可能误拦百度（baidu.com、shifen.com、wshifen.com），用一条优先级更高的 Allow 放行。
 6. 可选：保留一组 Override 把 CF 站点指向开代理的子域，给只用 Gateway、不用 doh-server 的设备兜底（手机私人 DNS 走 DoT，本来就拿不到 HTTPS 记录，所以这组规则只对 DoH 有意义）。
@@ -59,7 +81,9 @@ req = urllib.request.Request(u, headers={"accept": "application/dns-message"})
 print(dns.message.from_wire(urllib.request.urlopen(req).read()).answer)
 ```
 
-加规则前，先在 GitHub runner 上用 `curl --resolve host:443:IP` 和 aioquic 对每对（主机名，IP）验证 TLS 证书和 h3（有代理的沙箱里 `--resolve` 不生效）。
+加规则前要验证两件事：
+1. 用 `scripts/probe-cn-reach.sh <IP>` 确认这个 IP 在国内可达。
+2. 在 GitHub runner 上用 `scripts/probe-h3.py` 验证每个（主机名，IP）组合的证书和 h3，输入格式为每行一个 `host ip`。有 HTTP 代理的沙箱发不了 UDP，`curl --resolve` 在那里也不生效，所以这一步不能在沙箱里做。
 
 ## 二、doh-server 侧
 
@@ -74,7 +98,7 @@ STEALTH = "1"
 
 `ECH_PATH` 用 `wrangler secret put ECH_PATH` 设置。部署：`wrangler deploy -c wrangler.prod.toml`。
 
-工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，doh-server 会合成 `alpn=h3,h2`（见 README 里的 `H3_ALL`），所以 Gateway 的 h3 规则只需要处理「必须换 IP」的站点，比如 Fastly 按客户区分 IP 的情况，以及需要选更近节点的情况。
+工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，或者只给了不带 alpn 的记录（覆盖 IP 规则），doh-server 会合成或补上 `alpn=h3,h2`（见 README 里的 `H3_ALL`），所以 Gateway 只需要处理「必须换 IP」的站点。
 
 ## 三、客户端
 
@@ -96,5 +120,6 @@ Brave / Chrome「使用安全 DNS」→ 自定义：`https://<host>/<ECH_PATH>?i
 
 ## 五、DNS 做不到的
 - 按 IP 判断地区的服务（Gemini 1060、ChatGPT 登录、Claude）：只能走代理。
-- 不在 CF 上、也不支持 h3 的站点：只能反代（见 `mirror/`）或走代理。
+- 不在 CF 上、也不支持 h3 的站点：TCP 握手时域名以明文出现在 SNI 里，会被重置，所以只能反代（见 `mirror/`）或走代理。
+- IP 本身被封、又没有其他节点的服务（Telegram 等）：只能走代理。
 - DuckDuckGo 屏蔽 Workers 出口，Startpage 有人机验证，反代都不可用；可以改用 Brave Search（h3）或 Ecosia（在 CF 上，自动 ECH）。
