@@ -640,7 +640,7 @@ async function echResolve(env, ctx, origin, reqMsg, opts, ecs) {
 // Generic h3 hint for non-Cloudflare names (H3_ALL, default on). Returns rdata answers or null.
 async function h3Synth(env, ctx, origin, q, opts, passthrough) {
   if (q.type !== TYPE.HTTPS || /^(0|off|false|no)$/i.test(String(env?.H3_ALL ?? "on"))) return null;
-  if (matchSuffix(q.name, list(env?.H3_EXCLUDE ?? DEFAULT_H3_EXCLUDE))) return null;
+  if (matchSuffix(q.name, [...list(env?.ECH_EXCLUDE), ...list(env?.H3_EXCLUDE ?? DEFAULT_H3_EXCLUDE)])) return null;
   const alpn = (opts.alpn ?? list(alpnForIsp(env, opts.isp) || "h3,h2")).filter((a) => /^(h3|h2|http\/1\.1)$/.test(a));
   if (!alpn.includes("h3")) return null;
   const msg = parseMessage(passthrough);

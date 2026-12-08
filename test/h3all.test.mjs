@@ -42,6 +42,7 @@ test("isp=cm (h2 only) gets nothing", async () => {
 test(".cn and H3_EXCLUDE are skipped", async () => {
   assert.deepEqual(await https("www.example.cn", NON_CF), []);
   assert.deepEqual(await https("www.example.org", NON_CF, { env: { H3_EXCLUDE: "example.org" } }), []);
+  assert.deepEqual(await https("www.example.org", NON_CF, { env: { ECH_EXCLUDE: "example.org" } }), []);
 });
 test("H3_ALL=off disables it", async () => {
   assert.deepEqual(await https("www.example.org", NON_CF, { env: { H3_ALL: "off" } }), []);
