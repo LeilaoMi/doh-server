@@ -7,7 +7,7 @@
 set -uo pipefail
 : "${GW_DOH:?GW_DOH is required}"
 ECH_DOMAINS=${ECH_DOMAINS:-"x.com t.co grok.com discord.com pixiv.net nodeseek.com chatgpt.com openrouter.ai vimeo.com substack.com"}
-H3_DOMAINS=${H3_DOMAINS:-"www.youtube.com www.google.com mail.google.com www.reddit.com imgur.com huggingface.co"}
+H3_DOMAINS=${H3_DOMAINS:-"www.youtube.com www.google.com mail.google.com www.reddit.com www.bbc.com mastodon.social www.twitch.tv huggingface.co"}
 CN_DOMAINS=${CN_DOMAINS:-"www.baidu.com www.zhihu.com www.bilibili.com"}
 MIRROR_URLS=${MIRROR_URLS:-""}
 UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36'
