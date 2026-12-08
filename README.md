@@ -37,7 +37,7 @@ https://cdn.example.com/<ECH_PATH>       # 浏览器
 - 隐身模式（`STEALTH=1`）：只留私有路径，其余返回 404。
 - 优选 IP 三档可选：不配（用 CF 原 IP）/ 固定列表（可分运营商）/ 自建优选池（如 [cf-best-ip](https://github.com/LeilaoMi/cf-best-ip)），见「优选 IP」。
 - 可选 ECS（EDNS Client Subnet），默认关闭。
-- 按 DNS TTL 缓存（Cache API，最长 300 秒）：应答区（answer）有 TTL 为 0 的记录时不缓存，命中缓存时按已缓存的时长扣减 TTL，NXDOMAIN 按 SOA 的 TTL（最长 60 秒）。可关闭。
+- 按 DNS TTL 缓存（Cache API，最长 300 秒）：应答区（answer）有 TTL 为 0 的记录时不缓存（NXDOMAIN 也一样），命中缓存时按已缓存的时长扣减 TTL，NXDOMAIN 按 SOA 的 TTL（最长 60 秒）。可关闭。
 - CORS / OPTIONS 支持；Workers 与 Pages Functions 共用 `src/doh.js` 一份代码。
 
 ## 快速开始（fork 后）

@@ -18,5 +18,7 @@ for ip in "$@"; do
     sleep 3
   done
   [[ -n "$r" ]] || { echo "$ip  poll failed (network error or timeout)"; continue; }
+  st=$(jq -r '.status // empty' <<<"$r" 2>/dev/null || true)
+  [[ "$st" == finished ]] || { echo "$ip  measurement not finished (status: ${st:-unknown}), result unknown"; continue; }
   echo "$ip  $(jq -r '[.results[] | "\(.probe.network[0:14]): loss \(.result.stats.loss // "?")%"] | join("; ")' <<<"$r")"
 done

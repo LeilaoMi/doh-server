@@ -60,7 +60,7 @@ Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串
    | d1 | dropbox.com | Dropbox |
    | 直接给 IP：57.144.26.1、57.144.26.34 | facebook.com fb.com fbcdn.net facebook.net fbsbx.com messenger.com instagram.com cdninstagram.com threads.net threads.com whatsapp.com whatsapp.net wa.me | Meta |
 
-   必须保留的只有 g1（Google）和 Meta 两条：它们的默认 IP 在国内被封。其余各条写于 `H3_ALL` 之前，作用是给 h3 提示和选更近的节点；现在默认 IP 国内可达，h3 也由 doh-server 自动补，但只在上游没有 HTTPS 记录、或只回不带 alpn 的 `ipv4hint` 记录时才补；上游记录已经带 alpn（比如只有 `alpn=h2`）时原样透传。所以删某条规则之前，先查这个站点上游的 HTTPS 记录：带 alpn 却不含 h3 的，保留对应 Override。对直接用 Gateway 的设备，这些规则仍然有用。
+   必须保留的只有 g1（Google）和 Meta 两条：它们的默认 IP 在国内被封。其余各条写于 `H3_ALL` 之前，作用是给 h3 提示和选更近的节点；现在默认 IP 国内可达，h3 也由 doh-server 自动补，但只在上游没有 HTTPS 记录、或只回仅含 `ipv4hint`（不带 alpn）的记录时才补；其他 HTTPS 记录都原样透传，包括带 alpn 的（比如只有 `alpn=h2`）和不带任何参数的裸 `1 .` 记录。所以删某条规则之前，先查这个站点上游的 HTTPS 记录：只要有记录、却不符合上面的补 h3 条件、也没有给出 h3（带 alpn 但不含 h3，或裸 `1 .`），就保留对应 Override。对直接用 Gateway 的设备，这些规则仍然有用。
    Meta 的 57.144.26.x 节点对 scontent-<PoP>.xx.fbcdn.net 这类按机房命名的域名同样能握手，所以一条规则就能覆盖整个 CDN。
 
    不要放进 Google 组的：go.dev、kaggle.com、firebaseapp.com、web.app（在 GFE IP 上证书校验失败）。
@@ -98,7 +98,7 @@ STEALTH = "1"
 
 `ECH_PATH` 用 `wrangler secret put ECH_PATH` 设置。部署：`wrangler deploy -c wrangler.prod.toml`。
 
-工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，或者只给了不带 alpn 的记录（覆盖 IP 规则），doh-server 会合成或补上 `alpn=h3,h2`（见 README 里的 `H3_ALL`；`?isp=cm` 在默认 `ECH_ALPN_BY_ISP` 下只用 h2，不补），所以 Gateway 只需要处理「必须换 IP」的站点。
+工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，或者只给了仅含 `ipv4hint`、不带 alpn 的记录（覆盖 IP 规则），doh-server 会合成或补上 `alpn=h3,h2`（见 README 里的 `H3_ALL`；`?isp=cm` 在默认 `ECH_ALPN_BY_ISP` 下只用 h2，不补），所以 Gateway 主要处理「必须换 IP」的站点；上游已有 HTTPS 记录但不含 h3 的站点（含裸 `1 .` 记录）不会被补 h3，仍需 Override。
 
 ## 三、客户端
 

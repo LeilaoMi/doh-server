@@ -22,6 +22,11 @@ test("NXDOMAIN uses the SOA TTL, capped at 60s", () => {
   assert.equal(cacheTtl(parseMessage(msg({ rcode: 3, ns: [soa(15)] }))), 15);
   assert.equal(cacheTtl(parseMessage(msg({ rcode: 3, ns: [soa(900)] }))), 60);
 });
+test("NXDOMAIN with a TTL 0 record in the answer section is not cached", () => {
+  const cname0 = rr(5, 0, [3, ..."www".split("").map((c) => c.charCodeAt(0)), 0xc0, 0x0c]);
+  assert.equal(cacheTtl(parseMessage(msg({ rcode: 3, an: [cname0], ns: [soa(60)] }))), 0);
+  assert.equal(cacheTtl(parseMessage(msg({ rcode: 3, an: [rr(5, 120, [0])], ns: [soa(60)] }))), 60);
+});
 test("NODATA without SOA falls back to 30s; SERVFAIL is not cached", () => {
   assert.equal(cacheTtl(parseMessage(msg())), 30);
   assert.equal(cacheTtl(parseMessage(msg({ rcode: 2 }))), 0);

@@ -280,6 +280,7 @@ export function _resetMemo() { memo.clear(); }
 export function cacheTtl(msg) {
   if (msg.rcode !== 0 && msg.rcode !== 3) return 0;
   const recs = msg.answers.filter((r) => r.type !== TYPE.OPT);
+  if (recs.some((r) => r.ttl === 0)) return 0; // TTL 0 in the answer section means "do not cache", NXDOMAIN included
   if (msg.rcode === 3 || !recs.length) {
     const soa = msg.authority.filter((r) => r.type === 6).map((r) => r.ttl);
     return soa.length ? Math.min(60, ...soa) : 30;
