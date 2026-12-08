@@ -1,7 +1,9 @@
 # site-mirror：给 DNS 手段到不了的站点（维基、BBC 图片等）做只读反代。
 # 复制为 wrangler.toml（勿提交个人域名），把 example.com 换成你的 zone：
 #   cp wrangler.example.toml wrangler.toml && npx wrangler deploy
-# 每个子域还要在 zone 里加一条开代理的 AAAA 100:: 记录。
+# 下面每个子域都要在 zone 里加一条开代理（橙云）的 AAAA 100:: 记录，worker.js 改写出来的子域也要加，否则
+# 页面引用的媒体文件和语言链接进不了 Worker。zw/ew/zmw/emw/wu/wm/wc 对应维基系，sp 对应 Startpage，b* 对应 BBC。
+# dd* 对应 DuckDuckGo：DDG 拦截 Workers 出口，用不了，所以没写进路由。
 name = "site-mirror"
 main = "worker.js"
 compatibility_date = "2026-11-01"
@@ -9,8 +11,21 @@ workers_dev = false
 preview_urls = false
 routes = [
   { pattern = "zw.example.com/*", zone_name = "example.com" },
+  { pattern = "ew.example.com/*", zone_name = "example.com" },
+  { pattern = "zmw.example.com/*", zone_name = "example.com" },
+  { pattern = "emw.example.com/*", zone_name = "example.com" },
+  { pattern = "wu.example.com/*", zone_name = "example.com" },
+  { pattern = "wm.example.com/*", zone_name = "example.com" },
+  { pattern = "wc.example.com/*", zone_name = "example.com" },
+  { pattern = "sp.example.com/*", zone_name = "example.com" },
   { pattern = "bw.example.com/*", zone_name = "example.com" },
+  { pattern = "bk.example.com/*", zone_name = "example.com" },
   { pattern = "bi.example.com/*", zone_name = "example.com" },
+  { pattern = "bs.example.com/*", zone_name = "example.com" },
+  { pattern = "bn.example.com/*", zone_name = "example.com" },
+  { pattern = "bm.example.com/*", zone_name = "example.com" },
+  { pattern = "bt.example.com/*", zone_name = "example.com" },
+  { pattern = "bg.example.com/*", zone_name = "example.com" },
 ]
 
 [vars]

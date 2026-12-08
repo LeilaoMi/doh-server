@@ -30,7 +30,8 @@ r() { curl -s -m 10 "$DOH_ECH_URL/resolve?name=$1&type=$2&$DOH_ECH_QS"; }
 if [ -n "$DOH_ECH_URL" ]; then
   for d in $ECH_DOMAINS; do
     j=$(r "$d" HTTPS)
-    ech=$(jq -r --arg d "$d" '[.answers[]?|select(.type=="HTTPS" and .name==$d).data.ech // empty][0] // ""' <<<"$j")
+    n=$(tr 'A-Z' 'a-z' <<<"${d%.}")
+    ech=$(jq -r --arg d "$n" '[.answers[]?|select(.type=="HTTPS" and ((.name|ascii_downcase|rtrimstr("."))==$d)).data.ech // empty][0] // ""' <<<"$j")
     ip=$(r "$d" A | jq -r '[.answers[]?|select(.type=="A").data][0] // ""')
     [ -z "$ech" ] && { rec "doh $d" FAIL "no same-name ech"; continue; }
     [ -z "$ip" ] && { rec "doh $d" FAIL "no A record"; continue; }

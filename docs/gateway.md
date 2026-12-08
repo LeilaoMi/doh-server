@@ -1,6 +1,6 @@
 # 联合 Zero Trust Gateway 使用（推荐架构）
 
-doh-server 单独使用时，上游是公共 DoH，能做 CF 站点的 ECH 改写，但做不了两件事：国内站按 ECS 分流回国内节点，以及给非 CF 站点（Google、Reddit 这类）注入 h3。
+doh-server 单独使用时就能做 CF 站点的 ECH 改写。默认上游 cloudflare-dns.com 不支持 ECS，国内站不会分流回国内节点；换成支持 ECS 的上游（如 README 里 `DOH_UPSTREAM=dns.google` 加 `ECS=on`）可以解决这一点。但无论用哪个上游，都没法给非 CF 站点（Google、Reddit 这类）注入 h3，也没法按域名指定解析器。
 Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串起来用：
 
 ```
@@ -63,7 +63,7 @@ print(dns.message.from_wire(urllib.request.urlopen(req).read()).answer)
 
 ## 二、doh-server 侧
 
-在 `wrangler.prod.toml` 的 `[vars]` 里：
+先按 README「需要 Service Binding 或想把域名写进配置」一节，从 `wrangler.prod.example.toml` 复制出 `wrangler.prod.toml`（该文件已被 gitignore），再在它的 `[vars]` 里写：
 
 ```toml
 DOH_UPSTREAM = "https://<id>.cloudflare-gateway.com/dns-query"
@@ -79,12 +79,12 @@ STEALTH = "1"
 ## 三、客户端
 
 Brave / Chrome「使用安全 DNS」→ 自定义：`https://<host>/<ECH_PATH>?isp=cu&no6=1`（电信用 `ct`，移动用 `cm`）。
-- `no6=1`：不返回 AAAA。v6 没有优选池，原生 v6 常被路由到很远的节点。
+- `no6=1`：只对 CF 站点生效，不合成 AAAA 记录，也不给 ipv6hint（v6 没有优选池，原生 v6 常被路由到很远的节点）。非 CF 站点仍然原样透传 Gateway 返回的 AAAA；如果要全局禁用 v6，需要在系统或浏览器里关掉。
 - 主机名不要带 doh、dns 这类字样，也不要公开 `/dns-query` 路径（容易被按 SNI 阻断），所以要开 STEALTH。
 
 ## 四、自检
 
-`.github/workflows/gateway-check.yml` 每天跑 `scripts/check-gateway.sh`：
+`.github/workflows/gateway-check.yml` 每 6 小时跑一次 `scripts/check-gateway.sh`（cron `20 */6 * * *`）：
 
 | 名称 | 类型 | 内容 |
 |---|---|---|

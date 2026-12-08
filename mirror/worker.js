@@ -32,6 +32,8 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const zone = env.MIRROR_ZONE;
+    if (req.method !== "GET" && req.method !== "HEAD")
+      return new Response("method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
     const sub = url.hostname.endsWith("." + zone) ? url.hostname.slice(0, -(zone.length + 1)) : "";
     const upstream = MAP[sub];
     if (!upstream) return new Response("not found", { status: 404 });
@@ -46,7 +48,6 @@ export default {
     const ref = h.get("referer");
     if (ref) h.set("referer", unmap(ref, fwd));
     const init = { method: req.method, headers: h, redirect: "manual" };
-    if (!["GET", "HEAD"].includes(req.method)) init.body = req.body;
 
     const resp = await fetch(target, init);
     const out = new Headers(resp.headers);
