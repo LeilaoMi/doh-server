@@ -1,0 +1,17 @@
+# site-mirror：给 DNS 手段到不了的站点（维基、BBC 图片等）做只读反代。
+# 复制为 wrangler.toml（勿提交个人域名），把 example.com 换成你的 zone：
+#   cp wrangler.example.toml wrangler.toml && npx wrangler deploy
+# 每个子域还要在 zone 里加一条开代理的 AAAA 100:: 记录。
+name = "site-mirror"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "zw.example.com/*", zone_name = "example.com" },
+  { pattern = "bw.example.com/*", zone_name = "example.com" },
+  { pattern = "bi.example.com/*", zone_name = "example.com" },
+]
+
+[vars]
+MIRROR_ZONE = "example.com"
