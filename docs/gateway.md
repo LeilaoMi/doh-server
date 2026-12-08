@@ -74,7 +74,7 @@ STEALTH = "1"
 
 `ECH_PATH` 用 `wrangler secret put ECH_PATH` 设置。部署：`wrangler deploy -c wrangler.prod.toml`。
 
-工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是时，原样透传 Gateway 的应答，包括 h3 改写和国内分流结果。
+工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，doh-server 会合成 `alpn=h3,h2`（见 README 里的 `H3_ALL`），所以 Gateway 的 h3 规则只需要处理「必须换 IP」的站点，比如 Fastly 按客户区分 IP 的情况，以及需要选更近节点的情况。
 
 ## 三、客户端
 
