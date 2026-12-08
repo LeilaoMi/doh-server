@@ -8,7 +8,7 @@ const u32 = (n) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 
 const Q = [7, ..."example", 3, ..."org", 0].map((c) => (typeof c === "string" ? c.charCodeAt(0) : c));
 const rr = (type, ttl, rdata) => [0xc0, 0x0c, ...u16(type), 0, 1, ...u32(ttl), ...u16(rdata.length), ...rdata];
 const soa = (ttl) => rr(6, ttl, [0, 0, ...u32(1), ...u32(2), ...u32(3), ...u32(4), ...u32(5)]);
-const opt = [0, 0, 41, 0x10, 0, 0, 0, 0, 0, 0, 0];
+const opt = [0, 0, 41, 0x10, 0, 0, 0, 0x80, 0, 0, 0]; // EDNS flags: DO bit set (TTL field 0x00008000)
 function msg({ rcode = 0, an = [], ns = [], ar = [] } = {}) {
   return new Uint8Array([0, 0, 0x81, 0x80 | rcode, 0, 1, ...u16(an.length), ...u16(ns.length), ...u16(ar.length),
     ...Q, 0, 1, 0, 1, ...an.flat(), ...ns.flat(), ...ar.flat()]);
@@ -31,6 +31,6 @@ test("a cache hit returns TTLs lowered by the time spent in cache, floored at 0,
   const aged = parseMessage(ageTtls(buf, 30));
   assert.deepEqual(aged.answers.map((r) => r.ttl), [90, 0]);
   assert.equal(aged.authority[0].ttl, 20);
-  assert.equal(aged.additional[0].ttl, 0); // OPT "ttl" holds EDNS flags, left as it was (0 here)
+  assert.equal(aged.additional[0].ttl, 0x8000); // OPT "ttl" holds EDNS flags (DO), left as it was
   assert.deepEqual(parseMessage(buf).answers.map((r) => r.ttl), [120, 10], "original buffer unchanged");
 });

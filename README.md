@@ -37,7 +37,7 @@ https://cdn.example.com/<ECH_PATH>       # 浏览器
 - 隐身模式（`STEALTH=1`）：只留私有路径，其余返回 404。
 - 优选 IP 三档可选：不配（用 CF 原 IP）/ 固定列表（可分运营商）/ 自建优选池（如 [cf-best-ip](https://github.com/LeilaoMi/cf-best-ip)），见「优选 IP」。
 - 可选 ECS（EDNS Client Subnet），默认关闭。
-- 按 DNS TTL 缓存（Cache API，最长 300 秒）：TTL 为 0 的应答不缓存，命中缓存时按已缓存的时长扣减 TTL，NXDOMAIN 按 SOA 的 TTL（最长 60 秒）。可关闭。
+- 按 DNS TTL 缓存（Cache API，最长 300 秒）：应答区（answer）有 TTL 为 0 的记录时不缓存，命中缓存时按已缓存的时长扣减 TTL，NXDOMAIN 按 SOA 的 TTL（最长 60 秒）。可关闭。
 - CORS / OPTIONS 支持；Workers 与 Pages Functions 共用 `src/doh.js` 一份代码。
 
 ## 快速开始（fork 后）
@@ -106,7 +106,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 | `H3_ALL` | `on` | 仅对 ECH 端点生效：非 CF 站点如果上游没有返回 HTTPS 记录，就合成一条 `1 . alpn=h3,h2`。Chromium 会让 QUIC 和 TCP 竞速，不支持 h3 的站点自动回落到 TCP。以下情况不合成：`isp=cm`（该运营商默认只用 h2）、NXDOMAIN 或 NODATA、被拦截解析为 0.0.0.0 的域名、上游已经返回带 alpn 或 ech 的 HTTPS 记录（比如 Gateway 的 h3 规则）。Gateway 的「覆盖 IP」规则在 HTTPS 查询上只回 ipv4hint、不带 alpn，这种记录会补上 alpn，同时保留原有的 hint。填 `off` 关闭 |
 | `H3_EXCLUDE` | `cn` | 不合成 h3 的域名后缀，用逗号或空格分隔 |
 | `ECS` | `off` | 开启后把客户端 IP 的 /24（IPv6 /56）写入 EDNS。默认上游 1.1.1.1 不使用 ECS，配合 `dns.google` 才有意义。国内用户建议设为 `DOH_UPSTREAM=dns.google` 加 `ECS=on`，否则国内站会被解析到海外节点 |
-| `CACHE` | `on` | 按 TTL 缓存上游应答（最长 300 秒；TTL 0 不缓存；命中时 TTL 按已缓存时长扣减；NXDOMAIN/NODATA 用 SOA TTL，最长 60 秒，无 SOA 时 30 秒） |
+| `CACHE` | `on` | 按 TTL 缓存上游应答（最长 300 秒；应答区有 TTL 0 的记录则不缓存；命中时 TTL 按已缓存时长扣减；NXDOMAIN/NODATA 用 SOA TTL，最长 60 秒，无 SOA 时 30 秒） |
 
 ## 优选 IP
 

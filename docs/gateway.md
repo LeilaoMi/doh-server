@@ -21,7 +21,7 @@ Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串
 | 在 CF 上 | A 落在 CF 网段 | doh-server 自动 ECH，不用规则 |
 | 不在 CF、支持 h3、默认 IP 国内可达 | `scripts/probe-h3.py` 能拿到状态码，`scripts/probe-cn-reach.sh` 丢包率不是 100% | doh-server 自动 h3，不用规则 |
 | 支持 h3，但默认 IP 国内被封 | probe-cn-reach 显示 100% 丢包，同一 CDN 的其他 IP 可达 | Gateway Override 换 IP（本文「一」） |
-| 不支持 h3，且 SNI 被封 | probe-h3 报 ConnectionError 或超时 | DNS 解决不了：用镜像（`mirror/`）或者走代理 |
+| 不支持 h3，且 SNI 被封 | probe-h3 报 ConnectionError 或超时只算「待确认」：网络抖动、runner 出口的 UDP 受限也会这样。要先确认站点确实不支持 h3（多跑几次、或看上游 HTTPS 记录/响应头 `alt-svc`），再从国内确认 TCP 上 SNI 被阻断（海外 runner 测不出这一点），两者都成立才归到这一类 | DNS 解决不了：用镜像（`mirror/`）或者走代理 |
 | IP 本身被封，且没有别的节点 | 同一 AS 的所有 IP 都 100% 丢包 | 只能走代理 |
 
 2026-12 的实测（国内联通、电信探针 + runner 上的 h3）：
@@ -39,7 +39,7 @@ Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串
    - 打开 EDNS Client Subnet。
    - 不要绑定源 IP 限制 DoH（doh-server 从 Workers 出口访问，源 IP 不固定）。
 2. 换 IP 有两种写法，任选一种：
-   - **直接给 IP**（简单）：Override 规则填 IP 列表。Gateway 对这类规则的 HTTPS 查询只回 `ipv4hint`、不带 alpn，doh-server 会补上 `alpn=h3,h2`；不经 doh-server、直接用 Gateway 的设备会失去 h3。
+   - **直接给 IP**（简单）：Override 规则填 IP 列表。Gateway 对这类规则的 HTTPS 查询只回 `ipv4hint`、不带 alpn，doh-server 会补上 `alpn=h3,h2`。前提是该运营商的 alpn 含 h3：默认 `ECH_ALPN_BY_ISP` 给 `cm` 只配 `h2`，所以 `?isp=cm` 时不补，记录原样透传；移动用户要 h3 的话，设 `ECH_ALPN_BY_ISP=off`，或把 `cm` 改为 `cm:h3,h2`。不经 doh-server、直接用 Gateway 的设备会失去 h3。
    - **CNAME 到自有子域**：在自己的 zone 里建 **DNS-only（灰云）** 子域，写 A 记录和一条手写的 HTTPS 记录 `1 . alpn="h3"`，Override 规则填这个子域。直接用 Gateway 的设备也能拿到 h3。Fastly 的 IP 按客户区分，每个 Fastly 站点要单独建子域。
 3. Gateway → Firewall policies → DNS，按站点建 Override 规则（选择器 Domain，动作 Override）。当前在用的规则：
 
@@ -60,7 +60,7 @@ Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串
    | d1 | dropbox.com | Dropbox |
    | 直接给 IP：57.144.26.1、57.144.26.34 | facebook.com fb.com fbcdn.net facebook.net fbsbx.com messenger.com instagram.com cdninstagram.com threads.net threads.com whatsapp.com whatsapp.net wa.me | Meta |
 
-   必须保留的只有 g1（Google）和 Meta 两条：它们的默认 IP 在国内被封。其余各条写于 `H3_ALL` 之前，作用是给 h3 提示和选更近的节点；现在默认 IP 国内可达、h3 也由 doh-server 自动补，所以对经 doh-server 的设备可有可无，对直接用 Gateway 的设备仍然有用。
+   必须保留的只有 g1（Google）和 Meta 两条：它们的默认 IP 在国内被封。其余各条写于 `H3_ALL` 之前，作用是给 h3 提示和选更近的节点；现在默认 IP 国内可达，h3 也由 doh-server 自动补，但只在上游没有 HTTPS 记录、或只回不带 alpn 的 `ipv4hint` 记录时才补；上游记录已经带 alpn（比如只有 `alpn=h2`）时原样透传。所以删某条规则之前，先查这个站点上游的 HTTPS 记录：带 alpn 却不含 h3 的，保留对应 Override。对直接用 Gateway 的设备，这些规则仍然有用。
    Meta 的 57.144.26.x 节点对 scontent-<PoP>.xx.fbcdn.net 这类按机房命名的域名同样能握手，所以一条规则就能覆盖整个 CDN。
 
    不要放进 Google 组的：go.dev、kaggle.com、firebaseapp.com、web.app（在 GFE IP 上证书校验失败）。
@@ -98,7 +98,7 @@ STEALTH = "1"
 
 `ECH_PATH` 用 `wrangler secret put ECH_PATH` 设置。部署：`wrangler deploy -c wrangler.prod.toml`。
 
-工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，或者只给了不带 alpn 的记录（覆盖 IP 规则），doh-server 会合成或补上 `alpn=h3,h2`（见 README 里的 `H3_ALL`），所以 Gateway 只需要处理「必须换 IP」的站点。
+工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，或者只给了不带 alpn 的记录（覆盖 IP 规则），doh-server 会合成或补上 `alpn=h3,h2`（见 README 里的 `H3_ALL`；`?isp=cm` 在默认 `ECH_ALPN_BY_ISP` 下只用 h2，不补），所以 Gateway 只需要处理「必须换 IP」的站点。
 
 ## 三、客户端
 
