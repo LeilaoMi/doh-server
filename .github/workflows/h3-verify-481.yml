@@ -1,0 +1,52 @@
+# Draft only -- not committed. To run: put this file at
+# .github/workflows/h3-verify-481.yml plus scripts/verify-h3-481.py and
+# scripts/domains-481.txt on a PR branch, open a draft PR, read the artifact,
+# then close the PR without merging.
+#
+# Why pull_request: workflow_dispatch only works when the workflow file is on
+# the default branch, which would mean merging an unreviewed one-off workflow
+# into main. A pull_request trigger runs the workflow version from the PR
+# branch itself, so nothing has to land on main to get a run. workflow_dispatch
+# is kept so that if this ever does land on main, it can be re-run by hand.
+name: h3-verify-481
+on:
+  pull_request:
+    paths:
+      - .github/workflows/h3-verify-481.yml
+      - scripts/verify-h3-481.py
+      - scripts/domains-481.txt
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install aioquic
+        # Same dependency as scripts/probe-h3.py. Unpinned to match it;
+        # pin (aioquic==X.Y.Z) if reproducibility matters more than freshness.
+        # NOTE: the runner's stock curl has no HTTP/3, which is why this uses
+        # aioquic (pure QUIC over UDP) instead of curl --http3.
+        run: pip install aioquic
+      - name: Verify h3 support for 481 domains
+        run: python3 scripts/verify-h3-481.py scripts/domains-481.txt h3-verify-out
+      - name: Summary
+        if: always()
+        run: |
+          echo "## h3 verify counts" >> "$GITHUB_STEP_SUMMARY"
+          for f in h3-verify-out/h3-ok.txt h3-verify-out/h3-no.txt h3-verify-out/h3-unknown.txt; do
+            echo "- $f: $(wc -l < "$f" 2>/dev/null || echo missing)" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-verify-results
+          path: h3-verify-out/
+          retention-days: 30
