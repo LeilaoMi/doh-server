@@ -33,6 +33,16 @@ Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串
 
 以上只说明 TCP 可达、h3 可用；墙对 QUIC 也有按 SNI 的封锁名单（比 TCP 的短），最终以国内浏览器实测为准。
 
+### 2026-12-11 批量验证：128 个站真支持 h3
+
+Tranco 前 1000 位扫网筛出 481 个候选（默认 IP 国内联通/电信探针可达），在 GitHub runner 上用 aioquic 逐站做 QUIC 握手 + GET /（同 `scripts/probe-h3.py` 方法）验证服务端 h3：128 个拿到 HTTP 响应（含 403/429 bot 墙，bot 墙也证明服务端说 h3），353 个 QUIC 无响应（超时或连接错误）。无响应的按上表「待确认」处理，不算自动 h3 就够：浏览器会回退 TCP，明文 SNI 可能被重置。对照组：上游 HTTPS 记录已广告 h3 的 45 个站全部通过。
+
+上游已有 h3（45 个，不用规则，doh-server 透传）：allaboutcookies.org、anthropic.com、apnews.com、atlassian.com、brave.com、centinel-analytica.com、chaturbate.com、chess.com、claude.ai、cloudflare-dns.com、cloudflare.com、cnet.com、cookiedatabase.org、curseforge.com、deepl.com、doi.org、example.com、expireddomains.com、flightradar24.com、hcaptcha.com、hostgator.com、ietf.org、indeed.com、kick.com、mediafire.com、meta.com、name.com、people.com、pexels.com、pixabay.com、plesk.com、poki.com、publicnode.com、readthedocs.io、rfc-editor.org、sagepub.com、shop.app、smilewanted.com、tandfonline.com、techcrunch.com、tinyurl.com、unpkg.com、w3.org、wiley.com、xhamster.com。
+
+上游无 HTTPS 记录、靠 `H3_ALL` 合成 h3 提示（83 个，不用规则）：a-mo.net、airbnb.com、amzn.to、ancestry.com、arxiv.org、auth0.com、auvik.com、bandcamp.com、behance.net、berkeley.edu、bit.ly、box.com、classlink.com、costco.com、disneyplus.com、ea.com、fda.gov、firefox-portal-detection.com、firefox.com、forms.gle、googleblog.com、googledomains.com、gravatar.com、huffpost.com、iso.org、issuu.com、jetbrains.com、jotform.com、kleinanzeigen.de、linkedin.com、linode.com、live-video.net、merriam-webster.com、mozilla.com、myshopify.com、myspace.com、nature.com、oecd.org、onet.pl、openstreetmap.org、ozon.ru、paypal.com、pinimg.com、pki.goog、prodregistryv2.org、python.org、researchgate.net、run.app、scribd.com、service.gov.uk、sharepoint.com、shopee.co.id、shopee.com.br、shopify.com、slideshare.net、snapchat.com、sofascore.com、sophos.com、sourceforge.net、springer.com、stripchat.com、supercell.com、surveymonkey.com、target.com、temu.com、themoviedb.org、thenai.org、theverge.com、tiktokv.com、time.com、uber.com、ui.com、usatoday.com、who.int、wordpress.com、wordpress.org、wp.com、www.gov.uk、ya.ru、yandex.com、yandex.ru、yelp.com、zillow.com。
+
+runner 是美国出口，只证明服务端支持 h3；国内 QUIC SNI 封锁仍可能挡，最终以国内浏览器实测为准。
+
 ## 一、Gateway 侧
 
 1. Zero Trust 控制台 → Gateway → DNS locations，新建一个 location，记下 DoH 地址 `https://<id>.cloudflare-gateway.com/dns-query`。
