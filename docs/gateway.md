@@ -128,6 +128,8 @@ Brave / Chrome「使用安全 DNS」→ 自定义：`https://<host>/<ECH_PATH>?i
 
 设置 `DOH_ECH_URL` 后，脚本会经 doh-server 检查 ECH 域名：同名 HTTPS 记录要带 ech，并在 runner 上用返回的优选 IP 发请求，确认没有 1034。
 
+在 Worker 变量 `ECH_EXCLUDE` 里排除的域名不做合成（例如 nodeseek.com：优选池 IP 连它回 1034，2026-12-17 起排除），脚本对这类域名改查透传形态：HTTPS 答案带 ech（CNAME 到 e1 的记录）、A 记录 IP 能连通且没有 1034。名单由脚本变量 `DOH_ECH_EXCLUDE` 覆盖，默认 `nodeseek.com`，要和 Worker 的 `ECH_EXCLUDE` 保持一致。
+
 ## 五、DNS 做不到的
 - 按 IP 判断地区的服务（Gemini 1060、ChatGPT 登录、Claude）：只能走代理。
 - 不在 CF 上、也不支持 h3 的站点：TCP 握手时域名以明文出现在 SNI 里，会被重置，所以只能反代（见 `mirror/`）或走代理。
