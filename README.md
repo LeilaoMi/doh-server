@@ -151,6 +151,7 @@ https://cdn.example.com/<ECH_PATH>?isp=cm          # 按运营商挑优选 IP：
 https://cdn.example.com/<ECH_PATH>?ip4=1.2.3.4,5.6.7.8&ip6=2606:4700::1
 https://cdn.example.com/<ECH_PATH>?alpn=h2         # 只给 h2
 https://cdn.example.com/<ECH_PATH>?no6=1           # CF 站点不返回 IPv6（推荐，v6 没有优选池）
+https://cdn.example.com/<ECH_PATH>?v6=1            # 纯 IPv6 隧道里用：AAAA 绕过上游 override、经 DOH_FALLBACK 拿真实 AAAA，A 不变；与 no6 同给时 no6 优先
 ```
 
 ## 客户端设置

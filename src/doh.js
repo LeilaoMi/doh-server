@@ -700,13 +700,37 @@ function requestOptions(url) {
     isp: ISPS.has((p.get("isp") || "").toLowerCase()) ? p.get("isp").toLowerCase() : null, // ct / cu / cm
     alpn: p.has("alpn") ? list(p.get("alpn")) : null,
     no6: on(p.get("no6")),
+    v6: on(p.get("v6")),
   };
+}
+
+// ?v6=1: AAAA queries bypass the primary upstream and ask the fallback resolver for the real
+// AAAA. For pure-IPv6 tunnels, where Gateway override rules (CNAME to an A-only host, override
+// IPs) answer AAAA with nothing and the preferred IPv4 answers are unreachable. A and HTTPS
+// queries are untouched; no6 still wins when both are given. No fallback configured or the
+// fallback fails -> null, and the normal path runs as if v6 were absent.
+async function realAaaa(env, q) {
+  const fallback = getFallback(env);
+  if (!fallback) return null;
+  try {
+    return await fetchUpstream(fallback, buildQuery(q.name, TYPE.AAAA, 0), FALLBACK_TIMEOUT);
+  } catch (e) {
+    console.error("v6 AAAA fallback failed, using normal path:", e?.message || e);
+    return null;
+  }
 }
 
 async function resolveWire(env, ctx, url, request, query, ech) {
   const reqMsg = parseMessage(query);
   const q = reqMsg.questions[0];
   const ecs = on(env?.ECS) ? ecsOption(request.headers.get("cf-connecting-ip")) : null;
+  if (ech && q && reqMsg.qd === 1 && q.type === TYPE.AAAA) {
+    const opts = requestOptions(url);
+    if (opts.v6 && !opts.no6) {
+      const buf = await realAaaa(env, q);
+      if (buf) return { wire: withId(buf, reqMsg.id), rewritten: true, info: { v6: true } };
+    }
+  }
   if (ech && q && reqMsg.qd === 1) {
     try {
       const r = await echResolve(env, ctx, url.origin, reqMsg, requestOptions(url), ecs);
