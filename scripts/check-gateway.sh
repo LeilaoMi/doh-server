@@ -6,8 +6,8 @@
 #   DOH_ECH_URL  optional (keep it a secret), the doh-server ECH endpoint https://<host>/<ECH_PATH>;
 #                when set, ECH domains are checked through doh-server (Gateway as its upstream)
 #   DOH_ECH_QS   optional query string for DOH_ECH_URL, default "isp=cu&no6=1"
-#   DOH_ECH_EXCLUDE  names excluded from doh-server ECH synthesis (Worker ECH_EXCLUDE, e.g. a site
-#                that answers 1034 to preferred-pool IPs); checked in passthrough form instead
+#   DOH_1034_WARN  names known to answer 1034 to preferred-pool IPs from the runner while working
+#                from real clients; a 1034 for these is recorded as warn, not FAIL
 #   ECH_DOMAINS / H3_DOMAINS / CN_DOMAINS  optional overrides of the default lists
 set -uo pipefail
 : "${GW_DOH:?GW_DOH is required}"
@@ -17,7 +17,7 @@ CN_DOMAINS=${CN_DOMAINS:-"www.baidu.com www.zhihu.com www.bilibili.com"}
 MIRROR_URLS=${MIRROR_URLS:-""}
 DOH_ECH_URL=${DOH_ECH_URL:-""}
 DOH_ECH_QS=${DOH_ECH_QS:-"isp=cu&no6=1"}
-DOH_ECH_EXCLUDE=${DOH_ECH_EXCLUDE:-"nodeseek.com"}
+DOH_1034_WARN=${DOH_1034_WARN:-"nodeseek.com"}
 UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36'
 fail=0; out=()
 q() { curl -s -m 10 -H 'accept: application/dns-json' "$GW_DOH?name=$1&type=$2"; }
@@ -26,32 +26,27 @@ has_alpn() { # $1 = HTTPS record data, $2 = protocol id; match only inside the a
   local a; a=$(grep -oE '(^| )alpn="?[^" ]+' <<<"$1" | head -1 | sed -E 's/^ ?alpn="?//')
   [[ ",$a," == *",$2,"* ]]
 }
-rec() { out+=("| $1 | $2 | $3 |"); [ "$2" = ok ] || fail=1; }
+rec() { out+=("| $1 | $2 | $3 |"); [ "$2" = ok ] || [ "$2" = warn ] || fail=1; }
 
 # ECH via doh-server: same-name HTTPS record with ech=, A = preferred IP, no 1034 on that IP.
-# Excluded names (DOH_ECH_EXCLUDE) pass through unsynthesized: ech may sit on the CNAME target's
-# HTTPS record, and A is whatever the upstream returns; still require ech + a non-1034 connect.
+# DOH_1034_WARN names still must synthesize same-name ech; only the 1034 connect is downgraded.
 r() { curl -s -m 10 "$DOH_ECH_URL/resolve?name=$1&type=$2&$DOH_ECH_QS"; }
 if [ -n "$DOH_ECH_URL" ]; then
   for d in $ECH_DOMAINS; do
     j=$(r "$d" HTTPS)
     n=$(tr 'A-Z' 'a-z' <<<"${d%.}")
-    case " $DOH_ECH_EXCLUDE " in *" $d "*) excl=1 ;; *) excl=0 ;; esac
-    if [ "$excl" = 1 ]; then
-      ech=$(jq -r '[.answers[]?|select(.type=="HTTPS").data.ech // empty][0] // ""' <<<"$j")
-    else
-      ech=$(jq -r --arg d "$n" '[.answers[]?|select(.type=="HTTPS" and ((.name|ascii_downcase|rtrimstr("."))==$d)).data.ech // empty][0] // ""' <<<"$j")
-    fi
+    ech=$(jq -r --arg d "$n" '[.answers[]?|select(.type=="HTTPS" and ((.name|ascii_downcase|rtrimstr("."))==$d)).data.ech // empty][0] // ""' <<<"$j")
     ip=$(r "$d" A | jq -r '[.answers[]?|select(.type=="A").data][0] // ""')
-    if [ -z "$ech" ]; then
-      if [ "$excl" = 1 ]; then rec "doh $d" FAIL "no ech in passthrough answer"; else rec "doh $d" FAIL "no same-name ech"; fi
-      continue
-    fi
+    [ -z "$ech" ] && { rec "doh $d" FAIL "no same-name ech"; continue; }
     [ -z "$ip" ] && { rec "doh $d" FAIL "no A record"; continue; }
     code=$(curl -s -m 15 -A "$UA" -o /tmp/body -w '%{http_code}' --resolve "$d:443:$ip" "https://$d/")
-    if [[ "$code" == 000 || "$code" == 52? ]] || grep -qiE 'error code: 1034|Error 1034|Edge IP Restricted' /tmp/body; then
-      rec "doh $d" FAIL "via $ip -> $code / 1034"
-    elif [ "$excl" = 1 ]; then rec "doh $d" ok "ech-passthrough, $ip -> $code"
+    if grep -qiE 'error code: 1034|Error 1034|Edge IP Restricted' /tmp/body; then
+      case " $DOH_1034_WARN " in
+        *" $d "*) rec "doh $d" warn "via $ip -> $code / 1034 (known runner-only)" ;;
+        *) rec "doh $d" FAIL "via $ip -> $code / 1034" ;;
+      esac
+    elif [[ "$code" == 000 || "$code" == 52? ]]; then
+      rec "doh $d" FAIL "via $ip -> $code"
     else rec "doh $d" ok "ech, $ip -> $code"; fi
   done
 fi
