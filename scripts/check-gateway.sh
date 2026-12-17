@@ -8,12 +8,15 @@
 #   DOH_ECH_QS   optional query string for DOH_ECH_URL, default "isp=cu&no6=1"
 #   DOH_1034_WARN  names known to answer 1034 to preferred-pool IPs from the runner while working
 #                from real clients; a 1034 for these is recorded as warn, not FAIL
-#   ECH_DOMAINS / H3_DOMAINS / CN_DOMAINS  optional overrides of the default lists
+#   ALLOW_DOMAINS  names the Gateway content categories tend to mis-block (VPN/proxy, IP tools);
+#                a sentinel subset of the Allow rule, each must return a real A, not 0.0.0.0
+#   ECH_DOMAINS / H3_DOMAINS / CN_DOMAINS / ALLOW_DOMAINS  optional overrides of the default lists
 set -uo pipefail
 : "${GW_DOH:?GW_DOH is required}"
 ECH_DOMAINS=${ECH_DOMAINS:-"x.com t.co grok.com discord.com pixiv.net nodeseek.com chatgpt.com openrouter.ai vimeo.com substack.com"}
 H3_DOMAINS=${H3_DOMAINS:-"www.youtube.com www.google.com www.reddit.com www.bbc.com mastodon.social www.twitch.tv huggingface.co search.brave.com www.theguardian.com www.dw.com www.tumblr.com www.dropbox.com"}
 CN_DOMAINS=${CN_DOMAINS:-"www.baidu.com www.zhihu.com www.bilibili.com"}
+ALLOW_DOMAINS=${ALLOW_DOMAINS:-"wireguard.com openvpn.net torproject.org ifconfig.me ip.sb ping.pe salesforce.com cdn.bootcdn.net"}
 MIRROR_URLS=${MIRROR_URLS:-""}
 DOH_ECH_URL=${DOH_ECH_URL:-""}
 DOH_ECH_QS=${DOH_ECH_QS:-"isp=cu&no6=1"}
@@ -69,6 +72,10 @@ done
 for d in $CN_DOMAINS; do
   ip=$(first_a "$d")
   if [[ -z "$ip" || "$ip" == 0.0.0.0 ]]; then rec "$d" FAIL "blocked or empty ($ip)"; else rec "$d" ok "$ip"; fi
+done
+for d in $ALLOW_DOMAINS; do
+  ip=$(first_a "$d")
+  if [[ -z "$ip" || "$ip" == 0.0.0.0 ]]; then rec "allow $d" FAIL "mis-blocked or empty ($ip)"; else rec "allow $d" ok "$ip"; fi
 done
 for u in $MIRROR_URLS; do
   code=$(curl -s -m 20 -A "$UA" -o /dev/null -w '%{http_code}' "$u")
