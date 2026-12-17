@@ -128,7 +128,7 @@ Brave / Chrome「使用安全 DNS」→ 自定义：`https://<host>/<ECH_PATH>?i
 
 设置 `DOH_ECH_URL` 后，脚本会经 doh-server 检查 ECH 域名：同名 HTTPS 记录要带 ech，并在 runner 上用返回的优选 IP 发请求，确认没有 1034。
 
-在 Worker 变量 `ECH_EXCLUDE` 里排除的域名不做合成（例如 nodeseek.com：优选池 IP 连它回 1034，2026-12-17 起排除），脚本对这类域名改查透传形态：HTTPS 答案带 ech（CNAME 到 e1 的记录）、A 记录 IP 能连通且没有 1034。名单由脚本变量 `DOH_ECH_EXCLUDE` 覆盖，默认 `nodeseek.com`，要和 Worker 的 `ECH_EXCLUDE` 保持一致。
+个别域名经优选池 IP 从 runner 连接会回 1034、但真实客户端正常（例如 nodeseek.com，2026-12-15 起）：脚本对这类域名把 1034 记为 `warn` 不挂整班，名单由 `DOH_1034_WARN` 覆盖，默认 `nodeseek.com`；同名 ech 缺失、连接超时等其他失败照样 FAIL。2026-12-17 曾试过给 Worker 加 `ECH_EXCLUDE=nodeseek.com` 走透传，自检变绿但手机端接口挂掉，当日回滚——真实使用优先于自检好看。
 
 ## 五、DNS 做不到的
 - 按 IP 判断地区的服务（Gemini 1060、ChatGPT 登录、Claude）：只能走代理。
