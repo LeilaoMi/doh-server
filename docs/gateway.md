@@ -76,7 +76,7 @@ runner 是美国出口，只证明服务端支持 h3；国内 QUIC SNI 封锁仍
    不要放进 Google 组的：go.dev、kaggle.com、firebaseapp.com、web.app（在 GFE IP 上证书校验失败）。
    不要给不支持 h3 的站点加规则，加了没有用（清单见上文「先判断站点属于哪一类」）。
 4. 国内分流：Gateway → Resolver policies，选择器 Domain 或「Content categories」匹配国内域名，上游填 `119.29.29.29`。DNSPod 会遵从 ECS；阿里 DNS 实测会把淘宝解析到海外。
-5. 广告分类可能误拦百度（baidu.com、shifen.com、wshifen.com），用一条优先级更高的 Allow 放行。
+5. 内容分类会误拦正常站，用一条优先级更高的 Allow 放行（本例优先级 750，排在安全/广告拦截之前）。最初只放行百度等国内站（baidu.com、shifen.com、wshifen.com）与少数开发服务；2026-12-18 审计 246 个候选域名，136 个被拦回 `0.0.0.0`、另 ping.pe 回空答案，其中广告/追踪 90 个保留拦截，误拦 47 个加入 Allow——VPN/代理 17 个（wireguard.com、openvpn.net、torproject.org 等，整类被分进代理类别）、IP 工具 3 个（ifconfig.me、ip.sb、ping.pe）、开发/分析 24 个、salesforce.com、plex.direct、safebrowsing.apple 3 个——Allow 名单由 15 个扩到 62 个。注意 bootcdn.net、plex.direct、footprintdns.com、nr-data.net、safebrowsing.apple 裸域上游本无 A 记录（或回 `0.0.0.0`），放行是否生效看子域（如 cdn.bootcdn.net）。`scripts/check-gateway.sh` 的 `ALLOW_DOMAINS` 是这条规则的哨兵子集（每类取代表），任一回 `0.0.0.0` 或空答案即 FAIL，避免下次误拦靠人肉发现。
 6. 可选：保留一组 Override 把 CF 站点指向开代理的子域，给只用 Gateway、不用 doh-server 的设备兜底（手机私人 DNS 走 DoT，本来就拿不到 HTTPS 记录，所以这组规则只对 DoH 有意义）。
 
 ### 取 IP
