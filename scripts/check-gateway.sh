@@ -10,13 +10,17 @@
 #                from real clients; a 1034 for these is recorded as warn, not FAIL
 #   ALLOW_DOMAINS  names the Gateway content categories tend to mis-block (VPN/proxy, IP tools);
 #                a sentinel subset of the Allow rule, each must return a real A, not 0.0.0.0
-#   ECH_DOMAINS / H3_DOMAINS / CN_DOMAINS / ALLOW_DOMAINS  optional overrides of the default lists
+#   V6_DOMAINS   names whose AAAA the Gateway overrides answer empty (CNAME to an A-only host,
+#                override IPs) but which have a real AAAA; checked through doh-server with
+#                ?v6=1 (pure-IPv6 tunnel mode), each must return a real AAAA via the fallback
+#   ECH_DOMAINS / H3_DOMAINS / CN_DOMAINS / ALLOW_DOMAINS / V6_DOMAINS  optional overrides
 set -uo pipefail
 : "${GW_DOH:?GW_DOH is required}"
 ECH_DOMAINS=${ECH_DOMAINS:-"x.com t.co grok.com discord.com pixiv.net nodeseek.com chatgpt.com openrouter.ai vimeo.com substack.com"}
 H3_DOMAINS=${H3_DOMAINS:-"www.youtube.com www.google.com www.reddit.com www.bbc.com mastodon.social www.twitch.tv huggingface.co search.brave.com www.theguardian.com www.dw.com www.tumblr.com www.dropbox.com"}
 CN_DOMAINS=${CN_DOMAINS:-"www.baidu.com www.zhihu.com www.bilibili.com"}
 ALLOW_DOMAINS=${ALLOW_DOMAINS:-"wireguard.com openvpn.net torproject.org ifconfig.me ip.sb ping.pe salesforce.com cdn.bootcdn.net"}
+V6_DOMAINS=${V6_DOMAINS:-"www.google.com www.facebook.com"}
 MIRROR_URLS=${MIRROR_URLS:-""}
 DOH_ECH_URL=${DOH_ECH_URL:-""}
 DOH_ECH_QS=${DOH_ECH_QS:-"isp=cu&no6=1"}
@@ -51,6 +55,16 @@ if [ -n "$DOH_ECH_URL" ]; then
     elif [[ "$code" == 000 || "$code" == 52? ]]; then
       rec "doh $d" FAIL "via $ip -> $code"
     else rec "doh $d" ok "ech, $ip -> $code"; fi
+  done
+  # ?v6=1 (pure-IPv6 tunnel mode): AAAA must come back real via the fallback resolver,
+  # not the empty answer the Gateway overrides produce. Deliberately not $DOH_ECH_QS:
+  # that carries no6=1, and no6 wins over v6.
+  for d in $V6_DOMAINS; do
+    j=$(curl -s -m 10 "$DOH_ECH_URL/resolve?name=$d&type=AAAA&v6=1")
+    aaaa=$(jq -r '[.answers[]?|select(.type=="AAAA").data][0] // ""' <<<"$j")
+    via=$(jq -r '.info.v6 // false' <<<"$j")
+    if [[ -n "$aaaa" && "$via" == true ]]; then rec "v6 $d" ok "$aaaa"
+    else rec "v6 $d" FAIL "no real AAAA via v6 fallback (aaaa=$aaaa info.v6=$via)"; fi
   done
 fi
 for d in $ECH_DOMAINS; do
