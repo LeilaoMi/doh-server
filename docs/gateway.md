@@ -114,6 +114,7 @@ STEALTH = "1"
 
 Brave / Chrome「使用安全 DNS」→ 自定义：`https://<host>/<ECH_PATH>?isp=cu&no6=1`（电信用 `ct`，移动用 `cm`）。
 - `no6=1`：只对 CF 站点生效，不合成 AAAA 记录，也不给 ipv6hint（v6 没有优选池，原生 v6 常被路由到很远的节点）。非 CF 站点仍然原样透传 Gateway 返回的 AAAA；如果要全局禁用 v6，需要在系统或浏览器里关掉。
+- 纯 IPv6 隧道里改用 `?isp=cu&v6=1`，并且必须删掉 `no6=1`（两个同给时 `no6` 优先，`v6` 不生效）。`v6=1` 只动 AAAA：绕过 Gateway 的 Override（CNAME 到只有 A 记录的主机、Override IP 规则都会让 AAAA 为空），经 `DOH_FALLBACK` 拿真实 AAAA；A 和 HTTPS 查询与直连时完全一样。切回直连时把 `v6=1` 换回 `no6=1`。前提：doh-server 的主机名本身要有 AAAA 记录，否则隧道里连 DoH 都连不上；本身没有真实 AAAA 的站点（如 github.com）在纯 v6 隧道里仍然打不开，需要 DNS64 合成地址，那不在本方案范围内。
 - 主机名不要带 doh、dns 这类字样，也不要公开 `/dns-query` 路径（容易被按 SNI 阻断），所以要开 STEALTH。
 
 ## 四、自检
@@ -126,7 +127,7 @@ Brave / Chrome「使用安全 DNS」→ 自定义：`https://<host>/<ECH_PATH>?i
 | `MIRROR_URLS` | Variable | 镜像地址，用空格分隔，要求返回 200（可选） |
 | `DOH_ECH_URL` | **Secret** | `https://<host>/<ECH_PATH>`，含密钥路径，所以必须设为 Secret（可选） |
 
-设置 `DOH_ECH_URL` 后，脚本会经 doh-server 检查 ECH 域名：同名 HTTPS 记录要带 ech，并在 runner 上用返回的优选 IP 发请求，确认没有 1034。
+设置 `DOH_ECH_URL` 后，脚本会经 doh-server 检查 ECH 域名：同名 HTTPS 记录要带 ech，并在 runner 上用返回的优选 IP 发请求，确认没有 1034。还会用 `v6=1` 查 `V6_DOMAINS`（默认 `www.google.com www.facebook.com`，都是 AAAA 被 Override 吃掉、但真实 AAAA 存在的站）的 AAAA，要求拿到真实 AAAA 且应答标记 `info.v6`，盯住纯 IPv6 隧道模式不被改坏。
 
 个别域名经优选池 IP 从 runner 连接会回 1034、但真实客户端正常（例如 nodeseek.com，2026-12-15 起）：脚本对这类域名把 1034 记为 `warn` 不挂整班，名单由 `DOH_1034_WARN` 覆盖，默认 `nodeseek.com`；同名 ech 缺失、连接超时等其他失败照样 FAIL。2026-12-17 曾试过给 Worker 加 `ECH_EXCLUDE=nodeseek.com` 走透传，自检变绿但手机端接口挂掉，当日回滚——真实使用优先于自检好看。
 
