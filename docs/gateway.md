@@ -129,7 +129,7 @@ STEALTH = "1"
 
 `ECH_PATH` 用 `wrangler secret put ECH_PATH` 设置。部署：`wrangler deploy -c wrangler.prod.toml`。
 
-工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，或者只给了仅含 `ipv4hint`、不带 alpn 的记录（覆盖 IP 规则），doh-server 会合成或补上 `alpn=h3,h2`（见 README 里的 `H3_ALL`；`?isp=cm` 在默认 `ECH_ALPN_BY_ISP` 下只用 h2，不补），所以 Gateway 主要处理「必须换 IP」的站点；上游已有 HTTPS 记录但不含 h3 的站点（含裸 `1 .` 记录）不会被补 h3，仍需 Override。 优选池与 ECHConfig 刷新失败时按负缓存退避（60 秒起翻倍、300 秒封顶）重试；未超过续用上限（`STALE_MAX_AGE_MS`，默认 60 分钟）的旧池/旧 ECHConfig 继续用，超过上限丢弃降级：池回退上游 IP、ECH 不再注入旧 `ech`，解析照常（见 README「优选 IP」与配置表）。
+工作方式：doh-server 先向 Gateway 查询 A 记录，判断是否 CF 站点（被 Gateway CNAME 到 DNS-only 子域、且 IP 属于 CF 段的也算）。是 CF 站点时，自己合成同名 HTTPS 记录（ech + alpn + 优选 IP 提示）和 A 记录；不是 CF 站点时，原样透传 Gateway 的应答，包括它的 h3 改写和国内分流结果。如果 Gateway 没有给出 HTTPS 记录，或者只给了仅含 `ipv4hint`、不带 alpn 的记录（覆盖 IP 规则），doh-server 会合成或补上 `alpn=h3,h2`（见 README 里的 `H3_ALL`；`?isp=cm` 在默认 `ECH_ALPN_BY_ISP` 下只用 h2，不补），所以 Gateway 主要处理「必须换 IP」的站点；上游已有 HTTPS 记录但不含 h3 的站点（含裸 `1 .` 记录）不会被补 h3，仍需 Override。 优选池与 ECHConfig 刷新失败时按负缓存退避（60 秒起翻倍、300 秒封顶）重试；未超过续用上限（`STALE_MAX_AGE_MS`，默认 60 分钟）的旧池/旧 ECHConfig 继续用，超过上限丢弃降级（负缓存命中返回旧值前同样查年龄，超限当场清掉旧值）：池回退上游 IP、ECH 不再注入旧 `ech`，解析照常（见 README「优选 IP」与配置表）。
 
 ## 三、客户端
 

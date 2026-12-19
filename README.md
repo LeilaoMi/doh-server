@@ -34,7 +34,7 @@ https://cdn.example.com/<ECH_PATH>       # 浏览器
 - **ECH 改写模式**（见下文）：注入 Cloudflare ECHConfig + alpn，A/AAAA 换成优选 IP，CNAME 展平。
 - `/resolve` 与上游配置错误只返回通用文案（`Upstream DNS server error` / `Bad DNS query`），不回显配置原文，避免把含密钥的 Gateway 上游 URL 带出去。
 - **H3_ALL**：非 CF 站点合成 h3 提示；Gateway「覆盖 IP」规则返回的不带 alpn 的 HTTPS 记录会补上 alpn。
-- 主备上游（`DOH_FALLBACK`）：主上游失败时重试一次备用上游；单个请求的全部上游跳数共享整请求总预算（`UPSTREAM_TOTAL_TIMEOUT`，默认 5000ms），不再每跳各付一次超时。优选池与 ECHConfig 刷新失败时负缓存退避（60 秒起翻倍、300 秒封顶）；期间未超过续用上限（`STALE_MAX_AGE_MS`，默认 60 分钟）的旧池/旧 ECHConfig 继续用，超过上限则丢弃降级：池回退上游 IP、ECH 不再注入旧 `ech`，解析照常。`?v6=1` 的真实 AAAA 与普通上游应答一样走缓存。
+- 主备上游（`DOH_FALLBACK`）：主上游失败时重试一次备用上游；单个请求的全部上游跳数共享整请求总预算（`UPSTREAM_TOTAL_TIMEOUT`，默认 5000ms），不再每跳各付一次超时。优选池与 ECHConfig 刷新失败时负缓存退避（60 秒起翻倍、300 秒封顶）；期间未超过续用上限（`STALE_MAX_AGE_MS`，默认 60 分钟）的旧池/旧 ECHConfig 继续用，超过上限则丢弃降级（负缓存命中返回旧值前同样查年龄，超限当场清掉旧值、不再返回，不等退避窗口结束；退避本身的重试节奏不变）：池回退上游 IP、ECH 不再注入旧 `ech`，解析照常。`?v6=1` 的真实 AAAA 与普通上游应答一样走缓存。
 - 隐身模式（`STEALTH=1`）：只留私有路径，其余返回 404。
 - 优选 IP 三档可选：不配（用 CF 原 IP）/ 固定列表（可分运营商）/ 自建优选池（如 [cf-best-ip](https://github.com/LeilaoMi/cf-best-ip)），见「优选 IP」。
 - 可选 ECS（EDNS Client Subnet），默认关闭。
@@ -232,7 +232,7 @@ Pages 没有 `RL` 限速绑定，`/dns-query` 不受限速保护；需要限速�
 | `test/cache.test.mjs` | 缓存 TTL：TTL 0 不缓存、无人为下限、SOA 负缓存、命中时扣减 TTL |
 | `test/v6.test.mjs` | `?v6=1` 纯 IPv6 隧道模式：fallback 真实 AAAA、A 不变、`no6` 优先、无 fallback 或失败回退普通路径 |
 | `test/closure.test.mjs` | 收口回归：ECH key 5 成功路径注入、`/dns-query` 不改写、caches stub 命中/写入/TTL 扣减、HTTPS 参数保留、非零 rcode 不合成、非 CF AAAA 透传、总预算、优选池负缓存、错误不回显配置、STEALTH 失效日志、`v6=1` 缓存与真实域名 |
-| `test/stale.test.mjs` | 有界续用：假时钟测旧池/旧 ECHConfig 未过期（60 分钟内）续用、超过上限降级（池回退上游 IP、ECH 不带旧 `ech` 且解析照常）、刷新失败退避 60s→120s→240s→300s |
+| `test/stale.test.mjs` | 有界续用：假时钟测旧池/旧 ECHConfig 未过期（60 分钟内）续用、超过上限降级（池回退上游 IP、ECH 不带旧 `ech` 且解析照常）、刷新失败退避 60s→120s→240s→300s、负缓存先在上限内建立再跨过上限时清掉旧值（59:59 失败进退避、60:01 不再返回旧值） |
 
 ```bash
 node --test test/*.test.mjs

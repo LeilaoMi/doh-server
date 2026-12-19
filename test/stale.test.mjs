@@ -1,8 +1,10 @@
 // Bounded stale reuse (swarm-doh-fix-20261220 continuation 2, Cue condition):
 // a successfully fetched pool / ECHConfig may keep serving after its fresh TTL expires
 // while refreshes fail, but only for STALE_MAX_AGE_MS (default 60 min) from the successful
-// fetch; refresh failures back off 60s -> 120s -> 240s -> 300s. Past the age cap the stale
-// value is dropped: pool degrades to upstream IPs, ECH to an ech-less record. Fake clock
+// fetch; refresh failures back off 60s -> 120s -> 240s -> 300s. The cap is checked on
+// negative-cache hits too, so a value that entered backoff just inside the cap is dropped
+// the moment it crosses the cap. Past the cap the stale value is cleared: pool degrades
+// to upstream IPs, ECH to an ech-less record. Fake clock
 // (stubbed Date.now) drives every age/window; all upstreams are local fakes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -205,6 +207,65 @@ test("ECH: stale ECHConfig past the 60-min cap is dropped (ech-less record, reso
       assert.equal(second.json.answers.length, 1);
       assert.equal(second.json.info.ech, false, "expired stale ECHConfig must not be injected");
       assert.equal(second.json.answers[0].data.ech, undefined);
+    });
+  } finally { clock.restore(); _resetMemo(); }
+});
+
+test("pool: negative-cache hit past the cap clears the stale pool instead of serving it", async () => {
+  _resetMemo();
+  const clock = fakeClock();
+  const unquiet = quiet();
+  const state = { calls: 0, down: false };
+  const env = poolEnv(state);
+  try {
+    assert.deepEqual((await getPreferredIps(env, OPTS, NEED4)).v4, ["104.16.0.1"]);
+    assert.equal(state.calls, 1);
+    state.down = true;
+    clock.advance(59 * MIN + 59_000); // age 59:59, inside the cap; fresh TTL long expired
+    assert.deepEqual((await getPreferredIps(env, OPTS, NEED4)).v4, ["104.16.0.1"], "failure just inside the cap: stale pool still serves and enters the 60s backoff");
+    assert.equal(state.calls, 2, "refresh was attempted at 59:59");
+    clock.advance(2_000); // age 60:01, still inside the backoff window (until 60:59)
+    assert.deepEqual((await getPreferredIps(env, OPTS, NEED4)).v4, [], "negative-cache hit past the cap must clear the stale pool, not serve it");
+    assert.equal(state.calls, 2, "no retry inside the backoff window");
+    assert.deepEqual((await getPreferredIps(env, OPTS, NEED4)).v4, [], "cleared stale pool stays cleared within the backoff window");
+    assert.equal(state.calls, 2);
+    clock.advance(61_000); // past the backoff expiry; next call retries against the still-down pool
+    assert.deepEqual((await getPreferredIps(env, OPTS, NEED4)).v4, [], "retry after backoff does not resurrect the cleared stale pool");
+    assert.equal(state.calls, 3, "refresh retried once the backoff window passed");
+  } finally { clock.restore(); unquiet(); _resetMemo(); }
+});
+
+test("ECH: negative-cache hit past the cap clears the stale ECHConfig instead of injecting it", async () => {
+  _resetMemo();
+  const clock = fakeClock();
+  const state = { echCalls: 0, down: false };
+  try {
+    await withFetch(echFake(state), async () => {
+      const first = await resolveHttps();
+      assert.equal(first.json.info.ech, true);
+      const callsAfterFirst = state.echCalls;
+      state.down = true;
+      clock.advance(59 * MIN + 59_000); // age 59:59, inside the cap; fresh TTL long expired
+      const second = await resolveHttps();
+      assert.equal(second.status, 200);
+      assert.equal(second.json.info.ech, true, "failure just inside the cap: stale ECHConfig still injected, entering the 60s backoff");
+      assert.equal(second.json.answers[0].data.ech, Buffer.from(ECH_BYTES).toString("base64"));
+      assert.equal(state.echCalls, callsAfterFirst + 1, "refresh was attempted at 59:59");
+      clock.advance(2_000); // age 60:01, still inside the backoff window (until 60:59)
+      const callsBeforeThird = state.echCalls;
+      const third = await resolveHttps();
+      assert.equal(third.status, 200, "degraded, not broken");
+      assert.equal(third.json.answers.length, 1);
+      assert.equal(third.json.info.ech, false, "negative-cache hit past the cap must clear the stale ECHConfig, not inject it");
+      assert.equal(third.json.answers[0].data.ech, undefined);
+      assert.equal(state.echCalls, callsBeforeThird, "no retry inside the backoff window");
+      const fourth = await resolveHttps();
+      assert.equal(fourth.json.info.ech, false, "cleared stale ECHConfig stays cleared within the backoff window");
+      assert.equal(state.echCalls, callsBeforeThird);
+      clock.advance(61_000); // past the backoff expiry; next call retries against the still-down source
+      const fifth = await resolveHttps();
+      assert.equal(fifth.json.info.ech, false, "retry after backoff does not resurrect the cleared stale ECHConfig");
+      assert.equal(state.echCalls, callsBeforeThird + 1, "refresh retried once the backoff window passed");
     });
   } finally { clock.restore(); _resetMemo(); }
 });

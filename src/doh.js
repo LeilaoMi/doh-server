@@ -463,7 +463,18 @@ async function getEchConfig(env, ctx, origin, deadline = null) {
   if (env?.ECH_CONFIG) return b64Decode(String(env.ECH_CONFIG).trim());
   const source = String(env?.ECH_SOURCE || DEFAULT_ECH_SOURCE).trim().toLowerCase();
   const m = memo.get("ech:" + source);
-  if (m && m.exp > Date.now()) return m.val;
+  if (m && m.exp > Date.now()) {
+    // Negative-cache hit carrying a stale value: apply the age cap here too, not only on
+    // the refresh-failure path below. A failure recorded just inside the cap enters
+    // backoff (up to 300s), so without this check the stale value would outlive the cap
+    // by that whole window. Past the cap, clear the stale value (keeping the failure
+    // count and backoff expiry) and degrade to no injected ech until the backoff ends.
+    if (m.negative && m.fetchedAt && Date.now() - m.fetchedAt > staleMaxAgeMs(env)) {
+      memo.set("ech:" + source, { val: null, exp: m.exp, fetchedAt: 0, failures: m.failures || 0, negative: true });
+      return null;
+    }
+    return m.val;
+  }
   try {
     const buf = await upstreamQuery(env, ctx, origin, source, TYPE.HTTPS, null, { deadline });
     const msg = parseMessage(buf);
@@ -593,7 +604,18 @@ export function poolRequestUrl(env) {
  */
 async function loadPool(env, deadline = null) {
   const m = memo.get("pool");
-  if (m && m.exp > Date.now()) return m.val;
+  if (m && m.exp > Date.now()) {
+    // Negative-cache hit carrying a stale pool: apply the age cap here too, not only on
+    // the refresh-failure path below. A failure recorded just inside the cap enters
+    // backoff (up to 300s), so without this check the stale pool would outlive the cap
+    // by that whole window. Past the cap, clear the stale pool (keeping the failure
+    // count and backoff expiry) and degrade to upstream IPs until the backoff ends.
+    if (m.negative && m.fetchedAt && m.val?.length && Date.now() - m.fetchedAt > staleMaxAgeMs(env)) {
+      memo.set("pool", { val: [], exp: m.exp, fetchedAt: 0, failures: m.failures || 0, negative: true });
+      return [];
+    }
+    return m.val;
+  }
   try {
     // cf-best-ip checks ALLOWED_HOSTS, so the binding request must carry its real hostname.
     const poolUrl = poolRequestUrl(env);
