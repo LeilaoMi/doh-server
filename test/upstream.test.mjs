@@ -99,22 +99,26 @@ test("a failed ECH config lookup is not retried within 60s (negative cache)", as
   _resetMemo();
   const realFetch = globalThis.fetch;
   let calls = 0;
+  let echCalls = 0;
   globalThis.fetch = async (_url, init) => {
     calls++;
     const q = parseMessage(new Uint8Array(init.body));
-    if (q.questions[0]?.name === "cloudflare-ech.com") throw new Error("ech source down");
+    if (q.questions[0]?.name === "cloudflare-ech.com") { echCalls++; throw new Error("ech source down"); }
     return dnsResponse(init.body);
   };
   try {
     const env = { ECH_PATH: "p", CACHE: "off", BEST_IPV4: "104.16.0.9" };
     const resolveHttps = async () => {
       calls = 0;
+      echCalls = 0;
       const res = await handle(new Request("https://doh.example.com/p/resolve?name=www.example.com&type=HTTPS"), env, {});
       assert.equal(res.status, 200);
-      return calls;
+      return echCalls;
     };
-    assert.equal(await resolveHttps(), 2, "first resolve: classify A + ECH config fetch");
-    assert.equal(await resolveHttps(), 1, "second resolve: classify A only, ECH fetch skipped by negative cache");
+    // Each resolve also does an upstream HTTPS lookup (to preserve the real record's params);
+    // the negative-cache assertion is on ECH-source calls specifically.
+    assert.equal(await resolveHttps(), 1, "first resolve: ECH config fetch attempted once");
+    assert.equal(await resolveHttps(), 0, "second resolve: ECH fetch skipped by negative cache");
   } finally {
     globalThis.fetch = realFetch;
   }
