@@ -3,9 +3,6 @@ on:
   schedule:
     - cron: "20 */6 * * *"
   workflow_dispatch:
-  push:
-    branches: [feat/gateway-check]
-    paths: [scripts/check-gateway.sh, .github/workflows/gateway-check.yml]
 permissions:
   contents: read
 jobs:

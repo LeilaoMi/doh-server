@@ -33,17 +33,17 @@ Cloudflare Zero Trust 免费版的 Gateway DNS 正好补上这两块。两者串
 
 以上只说明 TCP 可达、h3 可用；墙对 QUIC 也有按 SNI 的封锁名单（比 TCP 的短），最终以国内浏览器实测为准。
 
-### 2026-12-11 批量验证：128 个站真支持 h3
+### 2026-12-11 历史快照：当日 runner 标记 H3-OK 的 128 站
 
-> 以下为 2026-12-11 的历史归档快照：128 站名单仅作存档参考，不是当前可用清单，也不是运行时 allowlist；站点 h3 支持与国内可达性会变，引用前请重新实测（该快照为 GitHub runner 出口实测，国内 QUIC SNI 封锁可能与 runner 结果不同）。
+> 以下为 2026-12-11 的历史归档快照：128 站名单仅作存档参考，不是当前可用清单，也不是运行时 allowlist；站点 h3 支持与国内可达性会变，引用前请重新实测（该快照为 GitHub runner 出口实测，国内 QUIC SNI 封锁可能与 runner 结果不同）。该验证器把「握手成功但未收到响应头」也记为 H3-OK，因此 128 是当日 runner 标记数，不是逐站确证拿到 HTTP 响应。
 
-Tranco 前 1000 位扫网筛出 481 个候选（默认 IP 国内联通/电信探针可达），在 GitHub runner 上用 aioquic 逐站做 QUIC 握手 + GET /（同 `scripts/probe-h3.py` 方法）验证服务端 h3：128 个拿到 HTTP 响应（含 403/429 bot 墙，bot 墙也证明服务端说 h3），353 个 QUIC 无响应（超时或连接错误）。无响应的按上表「待确认」处理，不算自动 h3 就够：浏览器会回退 TCP，明文 SNI 可能被重置。对照组：上游 HTTPS 记录已广告 h3 的 45 个站全部通过。
+Tranco 前 1000 位扫网筛出 481 个候选（默认 IP 国内联通/电信探针可达），在 GitHub runner 上用 aioquic 逐站做 QUIC 握手 + GET /（同 `scripts/probe-h3.py` 方法）：当日 runner 共标记 128 站为 H3-OK（验证器把握手成功但未收到响应头的情况也记为 H3-OK；实际收到响应头的站数无逐项产物、未验证，不得写成 128 站均拿到 HTTP 响应，也不得以 403/429 倒推服务端支持 h3）。其余 353 站当日未列入 H3-OK（不统称为 QUIC 无响应；超时、连接错误或握手后无响应头等情况混在其中），按上表「待确认」处理，不算自动 h3 就够：浏览器会回退 TCP，明文 SNI 可能被重置。对照组：上游 HTTPS 记录已广告 h3 的 45 个站在当日标记中全部列入 H3-OK（同样只是当日 runner 标记结果）。
 
-上游已有 h3（45 个，不用规则，doh-server 透传）：allaboutcookies.org、anthropic.com、apnews.com、atlassian.com、brave.com、centinel-analytica.com、chaturbate.com、chess.com、claude.ai、cloudflare-dns.com、cloudflare.com、cnet.com、cookiedatabase.org、curseforge.com、deepl.com、doi.org、example.com、expireddomains.com、flightradar24.com、hcaptcha.com、hostgator.com、ietf.org、indeed.com、kick.com、mediafire.com、meta.com、name.com、people.com、pexels.com、pixabay.com、plesk.com、poki.com、publicnode.com、readthedocs.io、rfc-editor.org、sagepub.com、shop.app、smilewanted.com、tandfonline.com、techcrunch.com、tinyurl.com、unpkg.com、w3.org、wiley.com、xhamster.com。
+当日快照中上游已有 h3（45 个，不用规则，doh-server 透传）：allaboutcookies.org、anthropic.com、apnews.com、atlassian.com、brave.com、centinel-analytica.com、chaturbate.com、chess.com、claude.ai、cloudflare-dns.com、cloudflare.com、cnet.com、cookiedatabase.org、curseforge.com、deepl.com、doi.org、example.com、expireddomains.com、flightradar24.com、hcaptcha.com、hostgator.com、ietf.org、indeed.com、kick.com、mediafire.com、meta.com、name.com、people.com、pexels.com、pixabay.com、plesk.com、poki.com、publicnode.com、readthedocs.io、rfc-editor.org、sagepub.com、shop.app、smilewanted.com、tandfonline.com、techcrunch.com、tinyurl.com、unpkg.com、w3.org、wiley.com、xhamster.com。
 
-上游无 HTTPS 记录、靠 `H3_ALL` 合成 h3 提示（83 个，不用规则）：a-mo.net、airbnb.com、amzn.to、ancestry.com、arxiv.org、auth0.com、auvik.com、bandcamp.com、behance.net、berkeley.edu、bit.ly、box.com、classlink.com、costco.com、disneyplus.com、ea.com、fda.gov、firefox-portal-detection.com、firefox.com、forms.gle、googleblog.com、googledomains.com、gravatar.com、huffpost.com、iso.org、issuu.com、jetbrains.com、jotform.com、kleinanzeigen.de、linkedin.com、linode.com、live-video.net、merriam-webster.com、mozilla.com、myshopify.com、myspace.com、nature.com、oecd.org、onet.pl、openstreetmap.org、ozon.ru、paypal.com、pinimg.com、pki.goog、prodregistryv2.org、python.org、researchgate.net、run.app、scribd.com、service.gov.uk、sharepoint.com、shopee.co.id、shopee.com.br、shopify.com、slideshare.net、snapchat.com、sofascore.com、sophos.com、sourceforge.net、springer.com、stripchat.com、supercell.com、surveymonkey.com、target.com、temu.com、themoviedb.org、thenai.org、theverge.com、tiktokv.com、time.com、uber.com、ui.com、usatoday.com、who.int、wordpress.com、wordpress.org、wp.com、www.gov.uk、ya.ru、yandex.com、yandex.ru、yelp.com、zillow.com。
+当日快照中上游无 HTTPS 记录、当日列入 H3-OK 靠 `H3_ALL` 合成 h3 提示（83 个，不用规则）：a-mo.net、airbnb.com、amzn.to、ancestry.com、arxiv.org、auth0.com、auvik.com、bandcamp.com、behance.net、berkeley.edu、bit.ly、box.com、classlink.com、costco.com、disneyplus.com、ea.com、fda.gov、firefox-portal-detection.com、firefox.com、forms.gle、googleblog.com、googledomains.com、gravatar.com、huffpost.com、iso.org、issuu.com、jetbrains.com、jotform.com、kleinanzeigen.de、linkedin.com、linode.com、live-video.net、merriam-webster.com、mozilla.com、myshopify.com、myspace.com、nature.com、oecd.org、onet.pl、openstreetmap.org、ozon.ru、paypal.com、pinimg.com、pki.goog、prodregistryv2.org、python.org、researchgate.net、run.app、scribd.com、service.gov.uk、sharepoint.com、shopee.co.id、shopee.com.br、shopify.com、slideshare.net、snapchat.com、sofascore.com、sophos.com、sourceforge.net、springer.com、stripchat.com、supercell.com、surveymonkey.com、target.com、temu.com、themoviedb.org、thenai.org、theverge.com、tiktokv.com、time.com、uber.com、ui.com、usatoday.com、who.int、wordpress.com、wordpress.org、wp.com、www.gov.uk、ya.ru、yandex.com、yandex.ru、yelp.com、zillow.com。
 
-runner 是美国出口，只证明服务端支持 h3；国内 QUIC SNI 封锁仍可能挡，最终以国内浏览器实测为准。
+runner 是美国出口，当日标记只反映 runner 出口的结果，不证明国内可达；国内 QUIC SNI 封锁仍可能挡，最终以国内浏览器实测为准。
 
 ## 一、Gateway 侧
 
@@ -79,11 +79,11 @@ runner 是美国出口，只证明服务端支持 h3；国内 QUIC SNI 封锁仍
    不要放进 Google 组的：go.dev、kaggle.com、firebaseapp.com、web.app（在 GFE IP 上证书校验失败）。
    不要给不支持 h3 的站点加规则，加了没有用（清单见上文「先判断站点属于哪一类」）。
 
-   当前线上规则快照（共 24 条，2026-12-20 基线核查；域名/IP 清单以控制台为准，本文档只记结构与已知例外，不抄录完整 62 域 / 56 域名单）：
+   当前线上规则快照（共 24 条，2026-12-20 基线核查；截至快照时间 24 条均已启用；域名/IP 清单以控制台为准，本文档只记结构与已知例外，不抄录完整 62 域 / 56 域名单）：
 
    | 类别 | 优先级 | 条数 | 内容 |
    |---|---|---|---|
-   | Allow | 700 | 1 域 | 本站自有域放行 |
+   | Allow | 700 | 1 项（父域） | 父域范围放行（含子域），尚未收窄，收窄待 Leo 确认清单；不要写成已收窄到确切自有子域 |
    | Allow | 750 | 62 域 | 误拦放行名单（见下第 5 点），排在 Block 1000/1001 之前 |
    | Block | 1000 / 1001 | 2 | 安全威胁 / 广告拦截 |
    | Override | 9990 / 10000 | 各 56 域 | CF ECH 两条：9990 只匹配 HTTPS 类型、CNAME 到 e1；10000 匹配其他类型、CNAME 到 e2，给直接用 Gateway（不用 doh-server）的设备兜底。注意同名要求：CNAME 后名字与原名不一致时，直接设备未必会启用 ECH，此用途未经实测确认 |
@@ -93,10 +93,10 @@ runner 是美国出口，只证明服务端支持 h3；国内 QUIC SNI 封锁仍
    | Override | 10071 | 1 域 → 2 个 IP | NodeLoc 直连 IP 覆盖，节点在香港 AS136907；用途为推测性记录，未确认前不按遗留规则自动删除 |
    | Resolve | 20000 / 20001 | 99 + 22 域 | 国内域名分流到 DNSPod（见下第 4 点）；`maimai.cn` 在两条中重复出现，属冗余，可作后续清理候选 |
 
-   合计 2 + 2 + 18 + 2 = 24 条。
+   合计 2 + 2 + 18 + 2 = 24 条。注：遗留 13 条的逐条优先级编号、Meta 10 个 IP、NodeLoc 2 个 IP/AS、Resolve 重复项、9990/10000 的类型选择器与目标等细节据基线快照记录，成员逐值以控制台为准、未逐项复核。
 4. 国内分流：Gateway → Resolver policies，选择器 Domain 或「Content categories」匹配国内域名，上游填 `119.29.29.29`。DNSPod 会遵从 ECS；阿里 DNS 实测会把淘宝解析到海外。线上为两条 Resolve 规则（20000 / 20001，合计 99 + 22 域，`maimai.cn` 两条重复）；该分流在免费版上是否实际生效未验证，不要把它当作已确认生效的路径。
-5. 内容分类会误拦正常站，用优先级高于 Block 的两条 Allow 放行：700 只放行本站自有域（1 域），750 是误拦放行名单（本例 62 域），两者都排在安全/广告拦截（1000/1001）之前。最初只放行百度等国内站（baidu.com、shifen.com、wshifen.com）与少数开发服务；2026-12-18 审计 246 个候选域名，136 个被拦回 `0.0.0.0`、另 ping.pe 回空答案，其中广告/追踪 90 个保留拦截，误拦 47 个加入 Allow——VPN/代理 17 个（wireguard.com、openvpn.net、torproject.org 等，整类被分进代理类别）、IP 工具 3 个（ifconfig.me、ip.sb、ping.pe）、开发/分析 24 个、salesforce.com、plex.direct、safebrowsing.apple 3 个——Allow 名单由 15 个扩到 62 个。注意 bootcdn.net、plex.direct、footprintdns.com、nr-data.net、safebrowsing.apple 裸域上游本无 A 记录（或回 `0.0.0.0`），放行是否生效看子域（如 cdn.bootcdn.net）。`scripts/check-gateway.sh` 的 `ALLOW_DOMAINS` 是这条规则的哨兵子集（每类取代表），任一回 `0.0.0.0` 或空答案即 FAIL，避免下次误拦靠人肉发现。
-6. 可选：保留一组 Override 把 CF 站点指向开代理的子域，给只用 Gateway、不用 doh-server 的设备兜底（手机私人 DNS 走 DoT，本来就拿不到 HTTPS 记录，所以这组规则只对 DoH 有意义）。线上已有 9990/10000 两条 CF ECH 规则承担这件事（HTTPS 类型与其他类型分别 CNAME，见上表）；同名不一致时对直接设备的 ECH 是否生效未实测。
+5. 内容分类会误拦正常站，用优先级高于 Block 的两条 Allow 放行：700 为父域范围放行（清单 1 项，按父域匹配、含子域），尚未收窄，收窄待 Leo 确认清单，不要当作已收窄到确切自有子域；750 是误拦放行名单（本例 62 域），两者都排在安全/广告拦截（1000/1001）之前。最初只放行百度等国内站（baidu.com、shifen.com、wshifen.com）与少数开发服务；2026-12-18 审计 246 个候选域名，136 个被拦回 `0.0.0.0`、另 ping.pe 回空答案，其中广告/追踪 90 个保留拦截，误拦 47 个加入 Allow——VPN/代理 17 个（wireguard.com、openvpn.net、torproject.org 等，整类被分进代理类别）、IP 工具 3 个（ifconfig.me、ip.sb、ping.pe）、开发/分析 24 个、salesforce.com、plex.direct、safebrowsing.apple 3 个——Allow 名单由 15 个扩到 62 个。注意 bootcdn.net、plex.direct、footprintdns.com、nr-data.net、safebrowsing.apple 裸域上游本无 A 记录（或回 `0.0.0.0`），放行是否生效看子域（如 cdn.bootcdn.net）。`scripts/check-gateway.sh` 的 `ALLOW_DOMAINS` 是这条规则的哨兵子集（每类取代表），任一回 `0.0.0.0` 或空答案即 FAIL，避免下次误拦靠人肉发现。
+6. 可选：保留一组 Override 把 CF 站点指向开代理的子域，给只用 Gateway、不用 doh-server 的设备兜底（具体客户端是否查询、采用 HTTPS 记录未验证，不应当作 DoT 必然拿不到 HTTPS 记录）。线上已有 9990/10000 两条 CF ECH 规则承担这件事（HTTPS 类型与其他类型分别 CNAME，见上表）；同名不一致时对直接设备的 ECH 是否生效未实测。
 
 ### 取 IP
 用 wire 格式 DoH 带 ECS（例如联通 `112.96.51.0/24`）查询公共 DNS，取返回的 A 记录。dnspython 示例：
