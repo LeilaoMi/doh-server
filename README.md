@@ -91,7 +91,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 |---|---|---|
 | `DOH_UPSTREAM` / `DOH` | `cloudflare-dns.com` | 上游 DoH；非法值时请求返回 503 |
 | `DOH_FALLBACK` / `UPSTREAM_FALLBACK_URL` | 空（关闭） | 备用上游 DoH；主上游失败（HTTP 非 2xx / 超时 / 抛错）时重试一次，超时与主上游共用 `UPSTREAM_TIMEOUT`，且整请求受 `UPSTREAM_TOTAL_TIMEOUT` 总预算约束。部署端设 `DOH_UPSTREAM=https://dns.google/dns-query` + `DOH_FALLBACK=https://cloudflare-dns.com/dns-query` 即主 dns.google、备 cloudflare |
-| `UPSTREAM_TIMEOUT` | `4000` | 上游请求超时（毫秒），最小 250；非法值回落 4000。主上游、备用上游与优选池请求都受此限 |
+| `UPSTREAM_TIMEOUT` | `4000` | 上游请求超时（毫秒），最小 250；非法值（含空串、未设置）回落 4000。主上游、备用上游与优选池请求都受此限 |
 | `UPSTREAM_TOTAL_TIMEOUT` | `5000` | 单个请求全部上游跳数共享的总时限（毫秒）；小于 250 或非法回落 5000。判定（classify）、优选池、ECHConfig、上游转发共用同一预算，避免改写失败后转发再付一次单跳超时 |
 | `ECH_PATH` | 空（关闭） | ECH 端点路径。用 `wrangler secret put ECH_PATH` 设置不可猜测的值，不要写进仓库；泄露后换一个即可。保留名 `dns-query`、`health`、`resolve` 不能用作路径：设为这些值（或留空）时 ECH 端点关闭，`STEALTH` 也随之失效（服务会打一条限频的 `STEALTH ignored` 日志），不会把自己锁在外面 |
 | `ECH_ALPN` | `h3,h2` | 注入的 alpn；带 `?isp=` 时被 `ECH_ALPN_BY_ISP` 覆盖 |
@@ -108,7 +108,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 | `POOL_LIMIT` | `200` | 每次向优选池请求的条数（1–1000，cf-best-ip 最多返回 200） |
 | `CLASSIFY_ECS` | `off` | 判断是否为 CF 站点时是否带 ECS。默认不带，按全球视角判断：不少站点会给国内网段返回非 CF 的 CDN，带 ECS 判断会让这些站点失去 ECH。透传的应答仍然带 ECS |
 | `H3_ALL` | `on` | 仅对 ECH 端点生效：非 CF 站点如果上游没有返回 HTTPS 记录，就合成一条 `1 . alpn=h3,h2`。Chromium 会让 QUIC 和 TCP 竞速，不支持 h3 的站点自动回落到 TCP。以下情况不合成：`isp=cm`（该运营商默认只用 h2）、NXDOMAIN 或 NODATA、被拦截解析为 0.0.0.0 的域名、上游已经返回带 alpn 或 ech 的 HTTPS 记录（比如 Gateway 的 h3 规则）。Gateway 的「覆盖 IP」规则在 HTTPS 查询上只回 ipv4hint、不带 alpn，这种记录会补上 alpn，同时保留原有的 hint。填 `off` 关闭 |
-| `H3_EXCLUDE` | `cn` | 不合成 h3 的域名后缀，用逗号或空格分隔 |
+| `H3_EXCLUDE` | `cn` | 不合成 h3 的域名后缀，用逗号或空格分隔。设为空串则不排除任何后缀（默认的 `cn` 排除也随之关闭） |
 | `ECS` | `off` | 开启后把客户端 IP 的 /24（IPv6 /56）写入 EDNS。默认上游 1.1.1.1 不使用 ECS，配合 `dns.google` 才有意义。国内用户建议设为 `DOH_UPSTREAM=dns.google` 加 `ECS=on`，否则国内站会被解析到海外节点 |
 | `CACHE` | `on` | 按 TTL 缓存上游应答（最长 300 秒；应答区有 TTL 0 的记录则不缓存；命中时 TTL 按已缓存时长扣减；NXDOMAIN/NODATA 用 SOA TTL，最长 60 秒，无 SOA 时 30 秒） |
 | `STEALTH` | `off` | 开启（`1`）后只保留 `/<ECH_PATH>` 及其 `/resolve`、`/health`，`/`、`/health`、`/dns-query` 一律 404。仅当 `ECH_PATH` 有效时生效；`ECH_PATH` 缺失或为保留名时失效并打限频日志（见文末「隐身模式」） |
@@ -229,6 +229,7 @@ Pages 没有 `RL` 限速绑定，`/dns-query` 不受限速保护；需要限速�
 | `test/stealth.test.mjs` | 隐身模式的路由 |
 | `test/h3all.test.mjs` | `H3_ALL` 合成规则、各种排除、Gateway 覆盖 IP 记录补 alpn |
 | `test/cache.test.mjs` | 缓存 TTL：TTL 0 不缓存、无人为下限、SOA 负缓存、命中时扣减 TTL |
+| `test/v6.test.mjs` | `?v6=1` 纯 IPv6 隧道模式：fallback 真实 AAAA、A 不变、`no6` 优先、无 fallback 或失败回退普通路径 |
 | `test/closure.test.mjs` | 收口回归：ECH key 5 成功路径注入、`/dns-query` 不改写、caches stub 命中/写入/TTL 扣减、HTTPS 参数保留、非零 rcode 不合成、非 CF AAAA 透传、总预算、优选池负缓存、错误不回显配置、STEALTH 失效日志、`v6=1` 缓存与真实域名 |
 
 ```bash
