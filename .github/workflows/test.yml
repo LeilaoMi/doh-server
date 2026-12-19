@@ -1,0 +1,27 @@
+name: Test
+# Unit tests (no dependencies, no network): node --test test/*.test.mjs
+# The check name is "test" - add it to the default branch ruleset's
+# required status checks so a red suite blocks merging.
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Unit tests
+        run: node --test test/*.test.mjs
