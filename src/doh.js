@@ -8,10 +8,16 @@ const DEFAULT_MAX_IPS = 4;
 // Upstream fetch timeout (ms): smart-doh-ech uses 4000 for both primary and fallback.
 const DEFAULT_UPSTREAM_TIMEOUT = 4000;
 const DEFAULT_TOTAL_TIMEOUT = 5000;
-// Failed ECH config lookups are not retried for this long (negative cache).
+// Failed ECH-config / preferred-pool refreshes are not retried for this long at first
+// (negative cache), backing off up to NEGATIVE_CACHE_MAX_MS on consecutive failures.
 const NEGATIVE_CACHE_MS = 60_000;
-// Failed preferred-IP pool lookups are not retried for this long (negative cache; a stale pool, if any, keeps serving).
-const POOL_NEGATIVE_CACHE_MS = 60_000;
+const NEGATIVE_CACHE_MAX_MS = 300_000;
+// Bounded stale reuse: a successfully fetched pool / ECHConfig may keep serving after its
+// fresh TTL expires while refreshes fail, but only until it is this old (age measured from
+// the successful fetch, never extended by failures). Past it the stale value is dropped:
+// the pool degrades to upstream IPs and ECHConfig degrades to no injected ech. Tunable via
+// the STALE_MAX_AGE_MS env var (ms, >= 0); invalid values fall back to the default.
+const DEFAULT_STALE_MAX_AGE_MS = 60 * 60 * 1000;
 // CNAME targets that sit on Cloudflare IPs but are not the HTTP reverse proxy (Spectrum), so ECH
 // through them fails. Matched as suffixes against every CNAME target in the upstream A answer.
 const DEFAULT_ECH_SKIP_CNAME = "pacloudflare.com";
@@ -93,6 +99,18 @@ function upstreamTimeout(env) {
 function totalTimeout(env) {
   const n = Math.floor(Number(env?.UPSTREAM_TOTAL_TIMEOUT));
   return Number.isFinite(n) && n >= 250 ? n : DEFAULT_TOTAL_TIMEOUT;
+}
+
+/* Max age (ms) a stale pool / ECHConfig may be reused after a failed refresh (STALE_MAX_AGE_MS). */
+function staleMaxAgeMs(env) {
+  const n = Math.floor(Number(env?.STALE_MAX_AGE_MS));
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_STALE_MAX_AGE_MS;
+}
+
+/* Negative-cache delay after `failures` consecutive failed refreshes: 60s, 120s, 240s, then 300s. */
+function negativeBackoffMs(failures) {
+  const exp = Math.min(3, Math.max(0, Math.floor(failures) - 1));
+  return Math.min(NEGATIVE_CACHE_MAX_MS, NEGATIVE_CACHE_MS * 2 ** exp);
 }
 
 function boundedTimeout(env, deadline) {
@@ -454,16 +472,22 @@ async function getEchConfig(env, ctx, origin, deadline = null) {
       const ech = parseSvcParams(rr.rdata).params[5];
       if (ech?.length) {
         const val = new Uint8Array(ech);
-        memo.set("ech:" + source, { val, exp: Date.now() + 30 * 60 * 1000, negative: false });
+        const fetchedAt = Date.now();
+        memo.set("ech:" + source, { val, exp: fetchedAt + 30 * 60 * 1000, fetchedAt, failures: 0, negative: false });
         return val;
       }
     }
     throw new Error("no ECH SvcParam in upstream HTTPS answer");
   } catch (e) {
-    // Negative cache: a failed lookup is not retried for 60s (a stale value, if any, keeps serving).
-    memo.set("ech:" + source, { val: m?.val ?? null, exp: Date.now() + NEGATIVE_CACHE_MS, negative: true });
-    if (m?.val) return m.val; // stale is better than nothing
-    return null;
+    // Negative cache with backoff (60s doubling to 300s). A stale value keeps serving only
+    // while its age from the last successful fetch is within STALE_MAX_AGE_MS (default
+    // 60 min); past that it is dropped and the caller degrades to no injected ech. A fresh
+    // upstream ech in the same-request base record, if any, is unaffected (not stale data).
+    const now = Date.now();
+    const hasStale = !!m?.fetchedAt && !!m.val && now - m.fetchedAt <= staleMaxAgeMs(env);
+    const failures = (m?.failures || 0) + 1;
+    memo.set("ech:" + source, { val: hasStale ? m.val : null, exp: now + negativeBackoffMs(failures), fetchedAt: hasStale ? m.fetchedAt : 0, failures, negative: true });
+    return hasStale ? m.val : null;
   }
 }
 
@@ -560,7 +584,10 @@ export function poolRequestUrl(env) {
 
 /**
  * Fetch the preferred-IP pool (Service Binding BESTIP, else public BEST_IP_URL), dropping rows
- * with `tested: false`. Cached per isolate for 10 minutes; throws on HTTP errors.
+ * with `tested: false`. Cached per isolate for 10 minutes; throws on HTTP errors. On refresh
+ * failure a stale pool keeps serving for at most STALE_MAX_AGE_MS (default 60 min) from its
+ * successful fetch, with negative-cache backoff (60s doubling to 300s) between retries; past
+ * that age it is dropped and the error propagates so callers fall back to upstream IPs.
  * @param {object} env Worker env
  * @returns {Promise<object[]>} pool rows in the pool's own order
  */
@@ -577,14 +604,21 @@ async function loadPool(env, deadline = null) {
     if (!res.ok) throw new Error(`pool HTTP ${res.status}`);
     const data = await res.json();
     const val = (data.ips || []).filter((r) => r && r.ip && r.tested !== false);
-    memo.set("pool", { val, exp: Date.now() + 10 * 60 * 1000 });
+    const fetchedAt = Date.now();
+    memo.set("pool", { val, exp: fetchedAt + 10 * 60 * 1000, fetchedAt, failures: 0, negative: false });
     return val;
   } catch (e) {
     // A whole-request budget expiry is this request's problem, not the pool's: do not negative-cache it.
     if (String(e?.message || "").startsWith("upstream total timeout")) throw e;
-    // Negative cache: a failing pool is not retried for POOL_NEGATIVE_CACHE_MS. A stale pool, if any, keeps serving.
-    memo.set("pool", { val: m?.val ?? [], exp: Date.now() + POOL_NEGATIVE_CACHE_MS, negative: true });
-    if (m?.val?.length) return m.val;
+    // Negative cache with backoff (60s doubling to 300s). A stale pool keeps serving only
+    // while its age from the last successful fetch is within STALE_MAX_AGE_MS (default
+    // 60 min); past that it is dropped and the error propagates, so the caller degrades
+    // to upstream IPs instead of rewriting to an indefinitely stale pool.
+    const now = Date.now();
+    const hasStale = !!m?.fetchedAt && !!m.val?.length && now - m.fetchedAt <= staleMaxAgeMs(env);
+    const failures = (m?.failures || 0) + 1;
+    memo.set("pool", { val: hasStale ? m.val : [], exp: now + negativeBackoffMs(failures), fetchedAt: hasStale ? m.fetchedAt : 0, failures, negative: true });
+    if (hasStale) return m.val;
     throw e;
   }
 }

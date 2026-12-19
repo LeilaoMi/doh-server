@@ -34,7 +34,7 @@ https://cdn.example.com/<ECH_PATH>       # 浏览器
 - **ECH 改写模式**（见下文）：注入 Cloudflare ECHConfig + alpn，A/AAAA 换成优选 IP，CNAME 展平。
 - `/resolve` 与上游配置错误只返回通用文案（`Upstream DNS server error` / `Bad DNS query`），不回显配置原文，避免把含密钥的 Gateway 上游 URL 带出去。
 - **H3_ALL**：非 CF 站点合成 h3 提示；Gateway「覆盖 IP」规则返回的不带 alpn 的 HTTPS 记录会补上 alpn。
-- 主备上游（`DOH_FALLBACK`）：主上游失败时重试一次备用上游；单个请求的全部上游跳数共享整请求总预算（`UPSTREAM_TOTAL_TIMEOUT`，默认 5000ms），不再每跳各付一次超时。优选池请求失败 60 秒负缓存（期间有旧池继续用旧池）；ECHConfig 获取失败同样 60 秒负缓存。`?v6=1` 的真实 AAAA 与普通上游应答一样走缓存。
+- 主备上游（`DOH_FALLBACK`）：主上游失败时重试一次备用上游；单个请求的全部上游跳数共享整请求总预算（`UPSTREAM_TOTAL_TIMEOUT`，默认 5000ms），不再每跳各付一次超时。优选池与 ECHConfig 刷新失败时负缓存退避（60 秒起翻倍、300 秒封顶）；期间未超过续用上限（`STALE_MAX_AGE_MS`，默认 60 分钟）的旧池/旧 ECHConfig 继续用，超过上限则丢弃降级：池回退上游 IP、ECH 不再注入旧 `ech`，解析照常。`?v6=1` 的真实 AAAA 与普通上游应答一样走缓存。
 - 隐身模式（`STEALTH=1`）：只留私有路径，其余返回 404。
 - 优选 IP 三档可选：不配（用 CF 原 IP）/ 固定列表（可分运营商）/ 自建优选池（如 [cf-best-ip](https://github.com/LeilaoMi/cf-best-ip)），见「优选 IP」。
 - 可选 ECS（EDNS Client Subnet），默认关闭。
@@ -68,7 +68,7 @@ ECH 端点对每个 A / AAAA / HTTPS 查询：
 1. 先向上游查 A 记录，地址落在 Cloudflare 公布网段内即判定为 CF 站点；没有 A 记录时再看 AAAA（也可用 `ECH_FORCE` / `ECH_EXCLUDE` 手动指定）。域名本身或 CNAME 链命中 `ECH_SKIP_CNAME`（默认是 Spectrum 用的 `pacloudflare.com`）时不改写，原样透传。`ECH_FORCE` 也不绕过这条检查：强制域名同样先查上游 A、命中 CNAME 跳过时不改写（代价是强制域名每次多一次上游查询，上游挂时退回纯转发）。不用 SOA/NS 判定：CF 托管的域名里可能有未开代理（灰云）的记录，按 SOA 改写会把这类站点解析坏。
 2. 非 CF 站点：原样转发。
 3. CF 站点：
-   - **HTTPS**：先查同名上游 HTTPS 记录。拿到 priority > 0 的记录时保留它的 priority、target、`port`、`mandatory` 及其余参数，只覆盖本服务拥有的键：有合成值时覆盖 `alpn` / `ipv4hint` / `ipv6hint` / `ech`，没有合成值时保留上游的 hint 与 `ech`；`mandatory` 只保留实际发出的键，参数按 key 升序发出。上游 HTTPS 查询失败时才全量合成 `1 . alpn=h3,h2 ipv4hint=<优选> ech=<CF 当前 ECHConfig>`。ECHConfig 从 `cloudflare-ech.com` 的 HTTPS 记录自动获取并缓存 30 分钟（CF 约每小时轮换，旧配置仍有效数小时）。获取失败时 60 秒内不再重试（负缓存），期间有旧值用旧值、无旧值且上游记录也没有 `ech` 时合成记录不带 `ech`、TTL 只给 60 秒（任一来源有 `ech` 时 TTL 仍为 300 秒）。
+   - **HTTPS**：先查同名上游 HTTPS 记录。拿到 priority > 0 的记录时保留它的 priority、target、`port`、`mandatory` 及其余参数，只覆盖本服务拥有的键：有合成值时覆盖 `alpn` / `ipv4hint` / `ipv6hint` / `ech`，没有合成值时保留上游的 hint 与 `ech`；`mandatory` 只保留实际发出的键，参数按 key 升序发出。上游 HTTPS 查询失败时才全量合成 `1 . alpn=h3,h2 ipv4hint=<优选> ech=<CF 当前 ECHConfig>`。ECHConfig 从 `cloudflare-ech.com` 的 HTTPS 记录自动获取并缓存 30 分钟（CF 约每小时轮换，旧配置仍有效数小时）。获取失败时按负缓存退避不再重试（60 秒起翻倍、300 秒封顶）；旧值未超过续用上限（`STALE_MAX_AGE_MS`，默认 60 分钟，从最近一次成功获取起算、失败不延长）时继续用旧值，超过上限则丢弃。无可用 `ech`（无旧值、旧值已过期或获取失败）且上游记录也没有 `ech` 时合成记录不带 `ech`、TTL 只给 60 秒（任一来源有 `ech` 时 TTL 仍为 300 秒；同名上游记录里刚查到的 `ech` 不是旧值，不受续用上限影响）。
    - **A / AAAA**：返回优选 IP，记录直接挂在查询名下（CNAME 展平；Chromium 要求 A/AAAA 与 HTTPS 同名才会用 ECH）。AAAA 没有优选 IPv6、且上游真实 AAAA 里含非 CF 地址时，整名不改写、原样透传，不再把真实 AAAA 过滤成空。
    - 没配置优选 IP 时，回退为上游原始的 CF 地址，仍注入 ECH。
 4. 改写过程出错时自动回退为纯转发。上游返回非零 rcode（NXDOMAIN / SERVFAIL 等）时不合成改写记录，`ECH_FORCE` 也不例外，按上游应答原样返回，错误语义不被拍平成 NOERROR；只有整请求总预算耗尽之类的上游失败才返回 503。
@@ -82,7 +82,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 - 外层 SNI 固定是 `cloudflare-ech.com`，特征明显，存在被针对的可能。
 - 国内对境外 UDP 443 常有限速，`h3` 不通时浏览器会回退 `h2`；默认对移动（`?isp=cm`）只给 `h2`，其他情况体验差可在地址后加 `&alpn=h2`。注意带 `?isp=` 时运营商规则优先于 `ECH_ALPN`：只改 `ECH_ALPN` 不够，需同时设 `ECH_ALPN_BY_ISP=off` 或改对应运营商的规则。
 - 浏览器必须自己用 DoH 查 HTTPS 记录才会用 ECH；只在系统或路由器设 DNS 不生效。
-- 已知限制（HTTPS 合成侧）：上游没有 HTTPS 记录、或 HTTPS 查询失败时只能全量合成，此时无法保留上游的 `port` / target / `mandatory` 等参数，一律合成 priority 1、同名 target；上游 priority 0（alias 模式）记录也不作保留基底，同样合成 priority 1。理由：alias 记录指向另一个服务名，保留它会破坏 ECH 所需的同名关系。ECHConfig 实时获取失败且上游记录也没有 `ech` 时，仍会合成不带 `ech` 的记录（TTL 60 秒），不改成整名透传：透传会丢掉本次本来能合成的 alpn/hint，而 60 秒短 TTL 把影响限制在一个负缓存窗口内。
+- 已知限制（HTTPS 合成侧）：上游没有 HTTPS 记录、或 HTTPS 查询失败时只能全量合成，此时无法保留上游的 `port` / target / `mandatory` 等参数，一律合成 priority 1、同名 target；上游 priority 0（alias 模式）记录也不作保留基底，同样合成 priority 1。理由：alias 记录指向另一个服务名，保留它会破坏 ECH 所需的同名关系。ECHConfig 实时获取失败（或旧 ECHConfig 超过 `STALE_MAX_AGE_MS` 续用上限被丢弃）且上游记录也没有 `ech` 时，仍会合成不带 `ech` 的记录（TTL 60 秒），不改成整名透传：透传会丢掉本次本来能合成的 alpn/hint，而 60 秒短 TTL 把影响限制短。旧优选池同理：续用上限内失败继续用旧池，超过上限丢弃后回退上游原始 IP，不硬断解析。
 - 上游 URL 配置只保留 scheme/host/path：query、fragment 与 URL 内嵌账号都会被去掉，配置上游时不要依赖 query 传参或凭据。
 
 ## 配置（控制台变量；默认值都在代码里，全部可选）
@@ -93,6 +93,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 | `DOH_FALLBACK` / `UPSTREAM_FALLBACK_URL` | 空（关闭） | 备用上游 DoH；主上游失败（HTTP 非 2xx / 超时 / 抛错）时重试一次，超时与主上游共用 `UPSTREAM_TIMEOUT`，且整请求受 `UPSTREAM_TOTAL_TIMEOUT` 总预算约束。部署端设 `DOH_UPSTREAM=https://dns.google/dns-query` + `DOH_FALLBACK=https://cloudflare-dns.com/dns-query` 即主 dns.google、备 cloudflare |
 | `UPSTREAM_TIMEOUT` | `4000` | 上游请求超时（毫秒），最小 250；非法值（含空串、未设置）回落 4000。主上游、备用上游与优选池请求都受此限 |
 | `UPSTREAM_TOTAL_TIMEOUT` | `5000` | 单个请求全部上游跳数共享的总时限（毫秒）；小于 250 或非法回落 5000。判定（classify）、优选池、ECHConfig、上游转发共用同一预算，避免改写失败后转发再付一次单跳超时 |
+| `STALE_MAX_AGE_MS` | `3600000` | 旧优选池/旧 ECHConfig 在刷新持续失败时最长可续用多久（毫秒，从最近一次成功获取起算，失败不延长）；超过后丢弃旧值：池回退上游 IP、ECH 不再注入旧 `ech`（解析照常）。非法或负值回落默认 |
 | `ECH_PATH` | 空（关闭） | ECH 端点路径。用 `wrangler secret put ECH_PATH` 设置不可猜测的值，不要写进仓库；泄露后换一个即可。保留名 `dns-query`、`health`、`resolve` 不能用作路径：设为这些值（或留空）时 ECH 端点关闭，`STEALTH` 也随之失效（服务会打一条限频的 `STEALTH ignored` 日志），不会把自己锁在外面 |
 | `ECH_ALPN` | `h3,h2` | 注入的 alpn；带 `?isp=` 时被 `ECH_ALPN_BY_ISP` 覆盖 |
 | `ECH_ALPN_BY_ISP` | `ct:h3,h2;cu:h3,h2;cm:h2` | 带 `?isp=` 时按运营商覆盖 alpn，设为 `off` 关闭。Worker 发不了 UDP，无法实测 QUIC，所以是静态开关 |
@@ -141,7 +142,7 @@ Cloudflare 边缘对所有 CF 站点都接受 ECH，即使站点面板里关了 
 
 不带 `?isp=` 时忽略运营商标，即 `ech: true` 在前、未知在后。全部被剔除时不改写，回退上游原始 IP（HTTPS 记录不带 ipv4hint/ipv6hint）。IPv4、IPv6 分别计算。旧版池接口（没有 `ech` 字段）：本运营商的 IP 在前，不足 `MAX_IPS` 时先用无运营商标的补齐，最后才用其他运营商的。手动配置的 IP（`?ip4=`、`BEST_IPV4*` 等）不做 ECH 过滤。
 
-请求池子时总会带上 `limit=200`（可用 `POOL_LIMIT` 改，`BEST_IP_URL` 里原有的 `limit` / `top` 会被替换），让过滤后每个运营商仍有足够的可用 IP；并附加 `ech=1`，支持该参数的池接口会在服务端先排除 `ech: false`，不支持的接口会忽略它，客户端过滤照常生效。池结果缓存 10 分钟；请求失败时 60 秒内不再重试（负缓存），期间有旧池继续用旧池、没有旧池才回退上游 IP，并记一条 error 日志。
+请求池子时总会带上 `limit=200`（可用 `POOL_LIMIT` 改，`BEST_IP_URL` 里原有的 `limit` / `top` 会被替换），让过滤后每个运营商仍有足够的可用 IP；并附加 `ech=1`，支持该参数的池接口会在服务端先排除 `ech: false`，不支持的接口会忽略它，客户端过滤照常生效。池结果缓存 10 分钟；请求失败时按负缓存退避不再重试（60 秒起翻倍、300 秒封顶，期间记一条 error 日志），旧池年龄未超过 `STALE_MAX_AGE_MS`（默认 60 分钟）时继续用旧池，超过上限则丢弃并回退上游 IP；从未成功或无旧池时同样退避并回退上游 IP。
 
 优先级（IPv4、IPv6 各自独立判断）：`?ip4=` / `?ip6=` > `BEST_IPV4_<运营商>` > `BEST_IPV4` > 优选池 > 上游原 IP。格式不对的 IP 会被忽略，不会挡住下一级。
 
@@ -231,6 +232,7 @@ Pages 没有 `RL` 限速绑定，`/dns-query` 不受限速保护；需要限速�
 | `test/cache.test.mjs` | 缓存 TTL：TTL 0 不缓存、无人为下限、SOA 负缓存、命中时扣减 TTL |
 | `test/v6.test.mjs` | `?v6=1` 纯 IPv6 隧道模式：fallback 真实 AAAA、A 不变、`no6` 优先、无 fallback 或失败回退普通路径 |
 | `test/closure.test.mjs` | 收口回归：ECH key 5 成功路径注入、`/dns-query` 不改写、caches stub 命中/写入/TTL 扣减、HTTPS 参数保留、非零 rcode 不合成、非 CF AAAA 透传、总预算、优选池负缓存、错误不回显配置、STEALTH 失效日志、`v6=1` 缓存与真实域名 |
+| `test/stale.test.mjs` | 有界续用：假时钟测旧池/旧 ECHConfig 未过期（60 分钟内）续用、超过上限降级（池回退上游 IP、ECH 不带旧 `ech` 且解析照常）、刷新失败退避 60s→120s→240s→300s |
 
 ```bash
 node --test test/*.test.mjs

@@ -36,4 +36,6 @@ BEST_IP_URL = "https://bestip.example.com/api/ips"
 DOH_UPSTREAM = "dns.google"
 # 主上游挂了自动走备用（cloudflare-dns.com）；单跳超时与主上游共用 UPSTREAM_TIMEOUT，整请求另受 UPSTREAM_TOTAL_TIMEOUT 总预算约束；不设即关闭
 DOH_FALLBACK = "cloudflare-dns.com"
+# 可选：旧优选池/旧 ECHConfig 在刷新持续失败时最长续用多久（毫秒，默认 3600000=60 分钟）；超过丢弃降级（池回退上游 IP、ECH 不带旧 ech）。不设即用默认
+# STALE_MAX_AGE_MS = "3600000"
 ECS = "on"
