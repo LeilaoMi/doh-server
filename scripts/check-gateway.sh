@@ -46,14 +46,18 @@ if [ -n "$DOH_ECH_URL" ]; then
     ip=$(r "$d" A | jq -r '[.answers[]?|select(.type=="A").data][0] // ""')
     [ -z "$ech" ] && { rec "doh $d" FAIL "no same-name ech"; continue; }
     [ -z "$ip" ] && { rec "doh $d" FAIL "no A record"; continue; }
+    # Truncate first: on connect failure curl leaves the previous body in place,
+    # and a stale 1034 page must not leak into this domain's verdict. A real 1034
+    # comes back with 403, so judging 000/52x before grepping is safe.
+    : > /tmp/body
     code=$(curl -s -m 15 -A "$UA" -o /tmp/body -w '%{http_code}' --resolve "$d:443:$ip" "https://$d/")
-    if grep -qiE 'error code: 1034|Error 1034|Edge IP Restricted' /tmp/body; then
+    if [[ "$code" == 000 || "$code" == 52? ]]; then
+      rec "doh $d" FAIL "via $ip -> $code"
+    elif grep -qiE 'error code: 1034|Error 1034|Edge IP Restricted' /tmp/body; then
       case " $DOH_1034_WARN " in
-        *" $d "*) rec "doh $d" warn "via $ip -> $code / 1034 (known runner-only)" ;;
+        *" $n "*) rec "doh $d" warn "via $ip -> $code / 1034 (known runner-only)" ;;
         *) rec "doh $d" FAIL "via $ip -> $code / 1034" ;;
       esac
-    elif [[ "$code" == 000 || "$code" == 52? ]]; then
-      rec "doh $d" FAIL "via $ip -> $code"
     else rec "doh $d" ok "ech, $ip -> $code"; fi
   done
   # ?v6=1 (pure-IPv6 tunnel mode): AAAA must come back real via the fallback resolver,
@@ -72,9 +76,13 @@ for d in $ECH_DOMAINS; do
   ip=$(first_a "$d")
   if [[ "$https" != *"ech="* ]]; then rec "$d" FAIL "no ech in HTTPS record"; continue; fi
   [ -z "$ip" ] && { rec "$d" FAIL "no A record"; continue; }
+  : > /tmp/body
   code=$(curl -s -m 15 -A "$UA" -o /tmp/body -w '%{http_code}' --resolve "$d:443:$ip" "https://$d/")
-  if [[ "$code" == 000 || "$code" == 52? ]] || grep -qiE 'error code: 1034|Error 1034|Edge IP Restricted' /tmp/body; then
-    rec "$d" FAIL "via $ip -> $code / 1034"; else rec "$d" ok "ech, $ip -> $code"; fi
+  if [[ "$code" == 000 || "$code" == 52? ]]; then
+    rec "$d" FAIL "via $ip -> $code"
+  elif grep -qiE 'error code: 1034|Error 1034|Edge IP Restricted' /tmp/body; then
+    rec "$d" FAIL "via $ip -> $code / 1034"
+  else rec "$d" ok "ech, $ip -> $code"; fi
 done
 for d in $H3_DOMAINS; do
   https=$(q "$d" HTTPS | jq -r '[.Answer[]?|select(.type==65).data]|join(" ")')
